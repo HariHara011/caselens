@@ -81,10 +81,18 @@ class SQLSafetyError(ValueError):
     """Raised when a follow-up SQL query violates read-only execution rules."""
 
 
+MAX_CSV_ROWS = 50_000
+MAX_AMOUNT_INR = 1_000_000_000_000.0  # 1 trillion INR sanity ceiling
+SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+SAFE_CHANNEL_RE = re.compile(r"^[A-Z0-9_-]{2,16}$")
+SAFE_ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$")
+
 FORBIDDEN_SQL_PATTERN = re.compile(
     r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|CREATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|"
     r"PRAGMA|CALL|LOAD|INSTALL|SET|TRUNCATE|GRANT|REVOKE|READ_CSV|READ_CSV_AUTO|"
-    r"READ_PARQUET|READ_JSON|GLOB|SYSTEM)\b",
+    r"READ_PARQUET|READ_JSON|READ_TEXT|READ_BLOB|SNIFF_CSV|GLOB|SYSTEM|"
+    r"DUCKDB_[A-Z0-9_]*|PRAGMA_[A-Z0-9_]*|CURRENT_SETTING|GETENV|RANGE|"
+    r"GENERATE_SERIES|REPEAT|PG_CATALOG|INFORMATION_SCHEMA|HTTPFS)\b",
     re.IGNORECASE,
 )
 
@@ -220,8 +228,11 @@ def run_readonly_followup_sql(rows: list[dict[str, Any]], raw_sql: str, max_rows
                 for r in rows
             ],
         )
-        # Lock DuckDB against external file access after populating the in-memory table
+        # Harden DuckDB sandbox: single thread, 128 MB cap, zero external file/network access, locked config
+        con.execute("SET threads = 1;")
+        con.execute("SET memory_limit = '128MB';")
         con.execute("SET enable_external_access = false;")
+        con.execute("SET lock_configuration = true;")
         cur = con.execute(duckdb_sql)
         columns = [desc[0] for desc in cur.description] if cur.description else []
         fetched = cur.fetchmany(max_rows + 1)
@@ -298,9 +309,29 @@ def parse_and_validate_csv(csv_text: str) -> list[dict[str, Any]]:
         if not any(row.values()):
             continue
 
+        if len(rows) >= MAX_CSV_ROWS:
+            raise CSVValidationError(f"CSV exceeds the maximum limit of {MAX_CSV_ROWS:,} rows per batch.")
+
         for col in REQUIRED_COLUMNS:
             if not row.get(col):
                 raise CSVValidationError(f"Row {line_idx}: missing value for '{col}'.")
+
+        # Strict allowlist validation defeats CSV formula injection (=CMD), XSS, and prompt injection
+        for id_col in ("txn_id", "account_id", "counterparty_id"):
+            if not SAFE_IDENTIFIER_RE.match(row[id_col]):
+                raise CSVValidationError(
+                    f"Row {line_idx}: invalid characters in '{id_col}'. "
+                    "Only alphanumeric characters and . _ : - are allowed (no formulas or scripts)."
+                )
+
+        channel_val = row["channel"].upper()
+        if not SAFE_CHANNEL_RE.match(channel_val):
+            raise CSVValidationError(f"Row {line_idx}: invalid payment channel '{row['channel']}'.")
+
+        if not SAFE_ISO_TS_RE.match(row["txn_ts"]):
+            raise CSVValidationError(
+                f"Row {line_idx}: invalid ISO-8601 timestamp '{row['txn_ts']}' (expected YYYY-MM-DDTHH:MM:SSZ)."
+            )
 
         try:
             amt_float = float(row["amount_inr"])
@@ -309,14 +340,12 @@ def parse_and_validate_csv(csv_text: str) -> list[dict[str, Any]]:
                 f"Row {line_idx}: invalid numeric amount_inr '{row['amount_inr']}'."
             ) from exc
 
-        if amt_float < 0:
-            raise CSVValidationError(f"Row {line_idx}: amount_inr cannot be negative.")
+        if amt_float < 0 or amt_float != amt_float or amt_float > MAX_AMOUNT_INR:
+            raise CSVValidationError(
+                f"Row {line_idx}: amount_inr must be a finite non-negative number below ₹1 trillion."
+            )
 
         amt_val: int | float = int(amt_float) if amt_float.is_integer() else round(amt_float, 2)
-        if len(row["txn_ts"]) < 10:
-            raise CSVValidationError(
-                f"Row {line_idx}: invalid ISO timestamp '{row['txn_ts']}' (expected YYYY-MM-DD...)."
-            )
 
         rows.append(
             {
@@ -324,7 +353,7 @@ def parse_and_validate_csv(csv_text: str) -> list[dict[str, Any]]:
                 "account_id": row["account_id"],
                 "txn_ts": row["txn_ts"],
                 "amount_inr": amt_val,
-                "channel": row["channel"].upper(),
+                "channel": channel_val,
                 "counterparty_id": row["counterparty_id"],
             }
         )

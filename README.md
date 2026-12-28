@@ -1,8 +1,12 @@
 # CaseLens
 
-**Evidence-First AI Investigation Copilot for Compliance Analysts**
+**Evidence-First AI Investigation Copilot for Compliance Analysts**  
+*Built for **Gemini 4 Sprints — Hyderabad Edition***
 
-CaseLens screens UPI and NEFT transaction batches using 4 transparent BigQuery-standard SQL rules, surfaces the **exact triggering CSV rows** (zero opaque risk scores), drafts a strictly grounded investigation note via the **Gemini API** (`google-genai`), and enforces **human-in-the-loop** sign-off (`Approve`, `Edit`, or `Dismiss`).
+CaseLens screens UPI and NEFT transaction batches using 4 transparent BigQuery-standard SQL rules, surfaces the **exact triggering CSV rows** (zero opaque risk scores), drafts a strictly grounded investigation note via the **Gemini API** (`google-genai`), verifies citations deterministically (`5/5` grounding checks), runs Gemini’s follow-up BigQuery SQL live in a read-only DuckDB sandbox, and enforces **human-in-the-loop** sign-off (`Approve`, `Edit`, or `Dismiss`) with signed audit-pack exports.
+
+* **Design System:** [DESIGN.md](./DESIGN.md) (Editorial Slate & Cobalt via Google Stitch)
+* **End-to-End Security Architecture:** [SECURITY.md](./SECURITY.md) (Per-session isolation, CSP, read-only SQL sandbox, secret redaction, rate limits — **28/28 tests passing**)
 
 ---
 

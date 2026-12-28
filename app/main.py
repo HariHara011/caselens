@@ -1,13 +1,24 @@
-"""FastAPI entrypoint serving both the CaseLens Compliance UI and JSON APIs."""
+"""FastAPI entrypoint serving both the CaseLens Compliance UI and hardened JSON APIs.
+
+End-to-End Security Controls:
+- Per-browser session isolation via HttpOnly SameSite=Lax random cookie (zero cross-user leakage).
+- Strict HTTP security headers (CSP, X-Frame-Options: DENY, nosniff, Referrer-Policy, no-store on APIs).
+- Sliding-window per-session/IP rate limiting on Gemini drafting and SQL execution endpoints.
+- Strict Pydantic & allowlist validation on every input; zero API key or secret exposure.
+"""
 
 from __future__ import annotations
 
+import os
+import secrets
+import time
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -30,54 +41,160 @@ from app.rules import (
 BASE_DIR = Path(__file__).resolve().parent.parent
 # Load local .env if present (no-op in Cloud Run where env vars / Secret Manager are injected)
 load_dotenv(dotenv_path=BASE_DIR / ".env")
+
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "index.html"
 SAMPLE_CSV_PATH = BASE_DIR / "data" / "sample_transactions.csv"
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB guardrail
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB upload cap
+
+# Session Isolation & Memory DoS Guardrails
+SESSION_COOKIE_NAME = "caselens_sid"
+MAX_SESSIONS = 100
+SESSION_TTL_SECONDS = 3600  # 1 hour sliding TTL
+
+# Rate Limiting Guardrails (protects Gemini API quota & CPU on public Cloud Run demo)
+DRAFT_RATE_LIMIT = int(os.environ.get("CASE_LENS_DRAFT_RPM", "20"))
+SQL_RATE_LIMIT = int(os.environ.get("CASE_LENS_SQL_RPM", "60"))
+RATE_WINDOW_SECONDS = 60
+
+DEBUG_MODE = os.environ.get("CASE_LENS_DEBUG", "").lower() == "true"
 
 app = FastAPI(
     title="CaseLens",
     description="Evidence-first AI investigation copilot for compliance analysts.",
-    version="1.0.0",
+    version="1.1.0",
+    docs_url="/docs" if DEBUG_MODE else None,
+    redoc_url="/redoc" if DEBUG_MODE else None,
+    openapi_url="/openapi.json" if DEBUG_MODE else None,
 )
 
-# In-memory session state for active batch, drafts, and analyst review log
-DECISION_STORE: dict[str, dict[str, Any]] = {}
-DRAFT_STORE: dict[str, dict[str, Any]] = {}
-ACTIVE_BATCH: dict[str, Any] = {
-    "rows": [],
-    "dataset": None,
-    "flags": [],
-}
+# Bounded LRU per-session store: sid -> {last_seen, rows, dataset, flags, decisions, drafts}
+SESSION_STORE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+RATE_BUCKETS: dict[str, deque[float]] = {}
+
+CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
 
 
-class FollowUpSQLRequest(BaseModel):
-    sql: str = Field(..., min_length=6, max_length=8000)
+def _prune_expired_sessions(now: float) -> None:
+    expired = [sid for sid, data in SESSION_STORE.items() if now - data["last_seen"] > SESSION_TTL_SECONDS]
+    for sid in expired:
+        SESSION_STORE.pop(sid, None)
+    while len(SESSION_STORE) > MAX_SESSIONS:
+        SESSION_STORE.popitem(last=False)
+
+
+def _is_https_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").lower()
+    return forwarded_proto == "https" or request.url.scheme == "https"
+
+
+def _get_or_create_session(request: Request, response: Response) -> tuple[str, dict[str, Any]]:
+    """Return an isolated per-browser session bucket using an HttpOnly cookie."""
+    now = time.monotonic()
+    _prune_expired_sessions(now)
+
+    sid = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if sid and sid in SESSION_STORE:
+        session = SESSION_STORE[sid]
+        session["last_seen"] = now
+        SESSION_STORE.move_to_end(sid)
+        return sid, session
+
+    new_sid = secrets.token_urlsafe(32)
+    session = {
+        "last_seen": now,
+        "rows": [],
+        "dataset": None,
+        "flags": [],
+        "decisions": {},
+        "drafts": {},
+    }
+    SESSION_STORE[new_sid] = session
+    _prune_expired_sessions(now)
+
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=new_sid,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        max_age=SESSION_TTL_SECONDS,
+        path="/",
+    )
+    return new_sid, session
+
+
+def _enforce_rate_limit(bucket_key: str, limit: int) -> None:
+    now = time.monotonic()
+    bucket = RATE_BUCKETS.setdefault(bucket_key, deque())
+    while bucket and now - bucket[0] > RATE_WINDOW_SECONDS:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        retry_after = max(1, int(RATE_WINDOW_SECONDS - (now - bucket[0])))
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded ({limit} requests/min). Please retry in {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    bucket.append(now)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next: Any) -> Response:
+    """Attach defense-in-depth HTTP security headers and disable caching on API responses."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = CSP_HEADER
+    if _is_https_request(request):
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 class EvidenceRowModel(BaseModel):
-    txn_id: str = Field(..., min_length=1, max_length=64)
-    account_id: str = Field(..., min_length=1, max_length=64)
+    txn_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+    account_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
     txn_ts: str = Field(..., min_length=10, max_length=64)
-    amount_inr: float | int = Field(..., ge=0)
-    channel: str = Field(..., min_length=1, max_length=32)
-    counterparty_id: str = Field(..., min_length=1, max_length=64)
+    amount_inr: float | int = Field(..., ge=0, le=1_000_000_000_000)
+    channel: str = Field(..., min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_-]{2,16}$")
+    counterparty_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 
 
 class DraftRequest(BaseModel):
     flag_id: str = Field(..., min_length=1, max_length=128)
     rule_name: str = Field(..., min_length=1, max_length=128)
     rule_condition: str = Field(default="", max_length=256)
-    account_id: str = Field(..., min_length=1, max_length=64)
+    account_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
     summary_metric: str = Field(..., min_length=1, max_length=256)
     evidence_rows: list[EvidenceRowModel] = Field(..., min_length=1, max_length=200)
 
 
 class DecisionRequest(BaseModel):
     flag_id: str = Field(..., min_length=1, max_length=128)
-    account_id: str = Field(..., min_length=1, max_length=64)
+    account_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
     decision: Literal["approved", "edited_approved", "dismissed"]
     final_note: str = Field(default="", max_length=20000)
     analyst_comment: str = Field(default="", max_length=1000)
+
+
+class FollowUpSQLRequest(BaseModel):
+    sql: str = Field(..., min_length=6, max_length=8000)
 
 
 @app.get("/healthz")
@@ -93,44 +210,49 @@ async def healthcheck() -> dict[str, Any]:
 
 
 @app.get("/", response_class=HTMLResponse)
-async def index() -> HTMLResponse:
-    """Serve the single-page Compliance Analyst UI."""
+async def index(request: Request, response: Response) -> HTMLResponse:
+    """Serve the single-page Compliance Analyst UI and initialize an isolated session cookie."""
     if not TEMPLATE_PATH.exists():
         raise HTTPException(status_code=500, detail="UI template index.html is missing.")
-    return HTMLResponse(content=TEMPLATE_PATH.read_text(encoding="utf-8"))
+    html_response = HTMLResponse(content=TEMPLATE_PATH.read_text(encoding="utf-8"))
+    _get_or_create_session(request, html_response)
+    return html_response
 
 
 @app.post("/api/analyze/sample")
-async def analyze_sample() -> dict[str, Any]:
-    """Load the built-in 641-row synthetic dataset and evaluate all 4 SQL rules."""
+async def analyze_sample(request: Request, response: Response) -> dict[str, Any]:
+    """Load the built-in 641-row synthetic dataset into this isolated session."""
     if not SAMPLE_CSV_PATH.exists():
         raise HTTPException(status_code=404, detail="Sample CSV file not found on server.")
 
+    _, session = _get_or_create_session(request, response)
     csv_text = SAMPLE_CSV_PATH.read_text(encoding="utf-8")
     rows = parse_and_validate_csv(csv_text)
-    DECISION_STORE.clear()
-    DRAFT_STORE.clear()
+
+    session["decisions"] = {}
+    session["drafts"] = {}
     result = run_all_rules(rows, source_name="sample_transactions.csv")
     result["dataset"]["sha256"] = compute_dataset_sha256(csv_text)
-    ACTIVE_BATCH["rows"] = rows
-    ACTIVE_BATCH["dataset"] = result["dataset"]
-    ACTIVE_BATCH["flags"] = result["flags"]
+    session["rows"] = rows
+    session["dataset"] = result["dataset"]
+    session["flags"] = result["flags"]
     result["gemini_configured"] = is_gemini_configured()
-    result["decisions"] = DECISION_STORE
+    result["decisions"] = session["decisions"]
     return result
 
 
 @app.post("/api/analyze/upload")
-async def analyze_upload(file: UploadFile = File(...)) -> dict[str, Any]:
-    """Validate an uploaded CSV file and evaluate all 4 deterministic SQL rules."""
-    filename = file.filename or "uploaded_transactions.csv"
-    if not filename.lower().endswith(".csv"):
+async def analyze_upload(request: Request, response: Response, file: UploadFile = File(...)) -> dict[str, Any]:
+    """Validate an uploaded CSV file strictly and evaluate all 4 SQL rules inside this isolated session."""
+    _, session = _get_or_create_session(request, response)
+    raw_name = Path(file.filename or "uploaded_transactions.csv").name
+    if not raw_name.lower().endswith(".csv"):
         raise HTTPException(
             status_code=400,
             detail="Please upload a .csv file with columns: txn_id, account_id, txn_ts, amount_inr, channel, counterparty_id.",
         )
 
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="CSV exceeds the 10 MB upload limit.")
 
@@ -144,21 +266,25 @@ async def analyze_upload(file: UploadFile = File(...)) -> dict[str, Any]:
     except CSVValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    DECISION_STORE.clear()
-    DRAFT_STORE.clear()
-    result = run_all_rules(rows, source_name=filename)
+    session["decisions"] = {}
+    session["drafts"] = {}
+    result = run_all_rules(rows, source_name=raw_name)
     result["dataset"]["sha256"] = compute_dataset_sha256(csv_text)
-    ACTIVE_BATCH["rows"] = rows
-    ACTIVE_BATCH["dataset"] = result["dataset"]
-    ACTIVE_BATCH["flags"] = result["flags"]
+    session["rows"] = rows
+    session["dataset"] = result["dataset"]
+    session["flags"] = result["flags"]
     result["gemini_configured"] = is_gemini_configured()
-    result["decisions"] = DECISION_STORE
+    result["decisions"] = session["decisions"]
     return result
 
 
 @app.post("/api/draft")
-async def create_draft(payload: DraftRequest) -> JSONResponse:
+async def create_draft(request: Request, response: Response, payload: DraftRequest) -> Response:
     """Draft a grounded investigation note using ONLY the single flag's evidence rows."""
+    sid, session = _get_or_create_session(request, response)
+    client_ip = request.client.host if request.client else "unknown"
+    _enforce_rate_limit(f"draft:{sid}:{client_ip}", DRAFT_RATE_LIMIT)
+
     # Enforce single-account grounding integrity: every evidence row must match payload.account_id
     mismatched = [r.txn_id for r in payload.evidence_rows if r.account_id != payload.account_id]
     if mismatched:
@@ -176,8 +302,11 @@ async def create_draft(payload: DraftRequest) -> JSONResponse:
             summary_metric=payload.summary_metric,
             evidence_rows=[r.model_dump() for r in payload.evidence_rows],
         )
-        DRAFT_STORE[payload.flag_id] = draft_payload
-        return JSONResponse(status_code=200, content=draft_payload)
+        session["drafts"][payload.flag_id] = draft_payload
+        out = JSONResponse(status_code=200, content=draft_payload)
+        for header_name, header_val in response.raw_headers:
+            out.raw_headers.append((header_name, header_val))
+        return out
     except GeminiKeyMissingError as exc:
         return JSONResponse(
             status_code=503,
@@ -199,8 +328,9 @@ async def create_draft(payload: DraftRequest) -> JSONResponse:
 
 
 @app.post("/api/decision")
-async def record_decision(payload: DecisionRequest) -> dict[str, Any]:
-    """Record explicit human-in-the-loop analyst action (Approve, Edit & Approve, or Dismiss)."""
+async def record_decision(request: Request, response: Response, payload: DecisionRequest) -> dict[str, Any]:
+    """Record explicit human-in-the-loop analyst action inside this isolated session."""
+    _, session = _get_or_create_session(request, response)
     status_label_map = {
         "approved": "Approved",
         "edited_approved": "Edited & Approved",
@@ -215,42 +345,54 @@ async def record_decision(payload: DecisionRequest) -> dict[str, Any]:
         "analyst_comment": payload.analyst_comment,
         "decided_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    DECISION_STORE[payload.flag_id] = entry
+    session["decisions"][payload.flag_id] = entry
     return {"ok": True, "record": entry}
 
 
 @app.get("/api/decisions")
-async def list_decisions() -> dict[str, Any]:
-    """Return recorded human-in-the-loop analyst decisions for the active session."""
-    return {"decisions": DECISION_STORE}
+async def list_decisions(request: Request, response: Response) -> dict[str, Any]:
+    """Return recorded human-in-the-loop analyst decisions for THIS session only."""
+    _, session = _get_or_create_session(request, response)
+    return {"decisions": session["decisions"]}
 
 
 @app.post("/api/sql/run")
-async def run_followup_sql(payload: FollowUpSQLRequest) -> dict[str, Any]:
-    """Execute a read-only SELECT follow-up SQL query locally against the active CSV batch."""
-    if not ACTIVE_BATCH["rows"]:
+async def run_followup_sql(request: Request, response: Response, payload: FollowUpSQLRequest) -> dict[str, Any]:
+    """Execute a read-only SELECT follow-up SQL query locally against this session's CSV batch."""
+    sid, session = _get_or_create_session(request, response)
+    client_ip = request.client.host if request.client else "unknown"
+    _enforce_rate_limit(f"sql:{sid}:{client_ip}", SQL_RATE_LIMIT)
+
+    if not session["rows"]:
         raise HTTPException(
             status_code=400,
-            detail="No transaction batch is loaded yet. Load the sample dataset or upload a CSV first.",
+            detail="No transaction batch is loaded in your session. Load sample data or upload a CSV first.",
         )
     try:
-        return run_readonly_followup_sql(ACTIVE_BATCH["rows"], payload.sql)
+        return run_readonly_followup_sql(session["rows"], payload.sql)
     except SQLSafetyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/export/audit-pack")
-async def export_audit_pack(fmt: Literal["json", "markdown"] = Query(default="markdown")) -> Any:
-    """Export a self-contained compliance audit packet (dataset SHA-256, flags, evidence, drafts, decisions)."""
-    if not ACTIVE_BATCH["dataset"]:
+async def export_audit_pack(
+    request: Request,
+    response: Response,
+    fmt: Literal["json", "markdown"] = Query(default="markdown"),
+) -> Any:
+    """Export a self-contained compliance audit packet scoped strictly to THIS session."""
+    _, session = _get_or_create_session(request, response)
+    if not session["dataset"]:
         raise HTTPException(
             status_code=400,
-            detail="No active dataset to export. Load sample data or upload a CSV first.",
+            detail="No active dataset in your session to export. Load sample data or upload a CSV first.",
         )
 
     exported_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    dataset = ACTIVE_BATCH["dataset"]
-    flags = ACTIVE_BATCH["flags"]
+    dataset = session["dataset"]
+    flags = session["flags"]
+    decisions = session["decisions"]
+    drafts = session["drafts"]
 
     packet = {
         "schema_version": "caselens-audit-pack/1.0",
@@ -258,14 +400,14 @@ async def export_audit_pack(fmt: Literal["json", "markdown"] = Query(default="ma
         "dataset_provenance": dataset,
         "summary": {
             "flags_detected": len(flags),
-            "decisions_recorded": len(DECISION_STORE),
-            "pending_review": max(0, len(flags) - len(DECISION_STORE)),
+            "decisions_recorded": len(decisions),
+            "pending_review": max(0, len(flags) - len(decisions)),
         },
         "cases": [
             {
                 "flag": flag,
-                "gemini_draft": DRAFT_STORE.get(flag["flag_id"]),
-                "analyst_decision": DECISION_STORE.get(flag["flag_id"]),
+                "gemini_draft": drafts.get(flag["flag_id"]),
+                "analyst_decision": decisions.get(flag["flag_id"]),
             }
             for flag in flags
         ],
@@ -277,7 +419,6 @@ async def export_audit_pack(fmt: Literal["json", "markdown"] = Query(default="ma
             headers={"Content-Disposition": 'attachment; filename="caselens-audit-pack.json"'},
         )
 
-    # Build clean regulator-ready Markdown case dossier
     lines: list[str] = [
         "# CaseLens Compliance Audit Packet",
         "",
@@ -285,15 +426,15 @@ async def export_audit_pack(fmt: Literal["json", "markdown"] = Query(default="ma
         f"- **Dataset:** `{dataset['source_name']}` (**Synthetic Data**)",
         f"- **Dataset SHA-256:** `{dataset.get('sha256', 'n/a')}`",
         f"- **Rows Profiled:** {dataset['row_count']} ({dataset['date_range']}, Total: {format_inr(dataset['total_volume_inr'])})",
-        f"- **Review Progress:** {len(DECISION_STORE)} / {len(flags)} flagged cases signed off by analyst",
+        f"- **Review Progress:** {len(decisions)} / {len(flags)} flagged cases signed off by analyst",
         "",
         "---",
         "",
     ]
 
     for idx, flag in enumerate(flags, start=1):
-        dec = DECISION_STORE.get(flag["flag_id"])
-        draft = DRAFT_STORE.get(flag["flag_id"])
+        dec = decisions.get(flag["flag_id"])
+        draft = drafts.get(flag["flag_id"])
         status_str = dec["status_label"] if dec else "Pending Review"
         lines.extend(
             [
