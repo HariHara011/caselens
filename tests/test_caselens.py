@@ -374,10 +374,17 @@ def test_grounding_verifier_passes_clean_draft_and_catches_hallucinations() -> N
             "counterparty_id": "CP8201",
         }
     ]
-    clean_draft = f"Account ACC9002 sent TXN100115 to CP8201 for ₹9,850.\n\n{CLOSING_LINE}"
+    clean_draft = (
+        "1) Case Summary\n"
+        "Account ACC9002 sent TXN100115 to CP8201 for ₹9,850 on 2026-12-19 via UPI.\n"
+        "2) Why This Pattern Matters\n"
+        "Sub-threshold patterns warrant analyst review without legal conclusions.\n"
+        "```sql\nSELECT * FROM `project_id.compliance.transactions` WHERE account_id = 'ACC9002';\n```\n\n"
+        f"{CLOSING_LINE}"
+    )
     ok_res = verify_draft_grounding(clean_draft, account_id="ACC9002", evidence_rows=evidence)
     assert ok_res["all_passed"] is True
-    assert ok_res["passed_count"] == 4
+    assert ok_res["passed_count"] == 5
 
     bad_draft = "ACC9002 and ACC9004 sent TXN999999 — money laundering confirmed."
     bad_res = verify_draft_grounding(bad_draft, account_id="ACC9002", evidence_rows=evidence)

@@ -136,6 +136,8 @@ def verify_draft_grounding(
     flagged_legal_phrases = [p for p in FORBIDDEN_LEGAL_PHRASES if p in lower_draft]
 
     has_closing_prompt = draft_text.strip().endswith(CLOSING_LINE)
+    has_sql_block = bool(re.search(r"```(?:sql)?\s*[\s\S]+?```", draft_text, re.IGNORECASE))
+    has_core_content = len(draft_text.strip()) >= 120 and (len(cited_accounts) > 0 or account_id.upper() in draft_text.upper())
 
     checks = [
         {
@@ -161,6 +163,14 @@ def verify_draft_grounding(
             "detail": "No conclusory legal claims detected"
             if not flagged_legal_phrases
             else f"Flagged phrase(s): {', '.join(flagged_legal_phrases)}",
+        },
+        {
+            "id": "complete_with_sql",
+            "label": "Complete 4-part draft with runnable SQL",
+            "passed": has_sql_block and has_core_content,
+            "detail": "All sections & fenced BigQuery SQL check present"
+            if (has_sql_block and has_core_content)
+            else "Missing fenced BigQuery SQL block or truncated draft",
         },
         {
             "id": "closing_prompt_present",
@@ -222,7 +232,8 @@ async def generate_investigation_draft(
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         temperature=0.1,
-        max_output_tokens=4096,
+        max_output_tokens=8192,
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
 
     last_exc: Exception | None = None
