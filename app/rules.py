@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import os
 import re
 import time
 from typing import Any
@@ -25,52 +26,67 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "counterparty_id",
 )
 
-BIGQUERY_SQL: dict[str, str] = {
-    "velocity_flag": """-- Rule 1: High-Frequency Daily Velocity (10+ txns / account / calendar day)
+
+def get_bigquery_table_name() -> str:
+    """Return configured BigQuery table FQN or the clean default placeholder."""
+    val = os.environ.get("BIGQUERY_TABLE", "").strip().strip("`")
+    if val and re.match(r"^[A-Za-z0-9_.:-]+$", val):
+        return val
+    return "project_id.compliance.transactions"
+
+
+def get_bigquery_sql_map() -> dict[str, str]:
+    """Return the 4 BigQuery Standard SQL queries targeting the configured table."""
+    tbl = get_bigquery_table_name()
+    return {
+        "velocity_flag": f"""-- Rule 1: High-Frequency Daily Velocity (10+ txns / account / calendar day)
 SELECT
   account_id,
   DATE(TIMESTAMP(txn_ts)) AS txn_date,
   COUNT(*) AS txn_count,
   SUM(amount_inr) AS daily_total_inr
-FROM `project_id.compliance.transactions`
+FROM `{tbl}`
 GROUP BY account_id, txn_date
 HAVING COUNT(*) >= 10
 ORDER BY txn_count DESC, daily_total_inr DESC;""",
-    "structuring_flag": """-- Rule 2: Structuring-Like Sub-Threshold Band (3+ txns between ₹9,000 and ₹9,999)
+        "structuring_flag": f"""-- Rule 2: Structuring-Like Sub-Threshold Band (3+ txns between ₹9,000 and ₹9,999)
 SELECT
   account_id,
   COUNT(*) AS structuring_txn_count,
   SUM(amount_inr) AS structuring_total_inr,
   MIN(amount_inr) AS min_amount_inr,
   MAX(amount_inr) AS max_amount_inr
-FROM `project_id.compliance.transactions`
+FROM `{tbl}`
 WHERE amount_inr BETWEEN 9000 AND 9999
 GROUP BY account_id
 HAVING COUNT(*) >= 3
 ORDER BY structuring_txn_count DESC, structuring_total_inr DESC;""",
-    "large_value_burst_flag": """-- Rule 3: Single-Day Large-Value Burst (Account-day sum >= ₹2,00,000)
+        "large_value_burst_flag": f"""-- Rule 3: Single-Day Large-Value Burst (Account-day sum >= ₹2,00,000)
 SELECT
   account_id,
   DATE(TIMESTAMP(txn_ts)) AS txn_date,
   COUNT(*) AS txn_count,
   SUM(amount_inr) AS daily_total_inr
-FROM `project_id.compliance.transactions`
+FROM `{tbl}`
 GROUP BY account_id, txn_date
 HAVING SUM(amount_inr) >= 200000
 ORDER BY daily_total_inr DESC;""",
-    "round_amount_fanout_flag": """-- Rule 4: Round-Amount Counterparty Fan-Out (MOD 10,000 = 0 to 5+ counterparties)
+        "round_amount_fanout_flag": f"""-- Rule 4: Round-Amount Counterparty Fan-Out (MOD 10,000 = 0 to 5+ counterparties)
 SELECT
   account_id,
   COUNT(*) AS round_txn_count,
   COUNT(DISTINCT counterparty_id) AS distinct_counterparties,
   SUM(amount_inr) AS round_total_inr
-FROM `project_id.compliance.transactions`
+FROM `{tbl}`
 WHERE MOD(CAST(amount_inr AS INT64), 10000) = 0
   AND amount_inr > 0
 GROUP BY account_id
 HAVING COUNT(DISTINCT counterparty_id) >= 5
 ORDER BY distinct_counterparties DESC, round_total_inr DESC;""",
-}
+    }
+
+
+BIGQUERY_SQL: dict[str, str] = get_bigquery_sql_map()
 
 
 class CSVValidationError(ValueError):
@@ -378,6 +394,7 @@ def _rows_to_dicts(cursor: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
 
 def run_all_rules(rows: list[dict[str, Any]], source_name: str = "sample_transactions.csv") -> dict[str, Any]:
     """Run all 4 fixed SQL detection rules in DuckDB and attach exact evidence rows."""
+    sql_map = get_bigquery_sql_map()
     con = duckdb.connect(":memory:")
     try:
         con.execute(
@@ -447,7 +464,7 @@ def run_all_rules(rows: list[dict[str, Any]], source_name: str = "sample_transac
                     "total_amount_inr": int(daily_total) if float(daily_total).is_integer() else round(daily_total, 2),
                     "evidence_count": len(evidence),
                     "distinct_counterparties": distinct_cp,
-                    "bigquery_sql": BIGQUERY_SQL["velocity_flag"],
+                    "bigquery_sql": sql_map["velocity_flag"],
                     "evidence_rows": evidence,
                 }
             )
@@ -491,7 +508,7 @@ def run_all_rules(rows: list[dict[str, Any]], source_name: str = "sample_transac
                     "total_amount_inr": int(band_total) if float(band_total).is_integer() else round(band_total, 2),
                     "evidence_count": len(evidence),
                     "distinct_counterparties": distinct_cp,
-                    "bigquery_sql": BIGQUERY_SQL["structuring_flag"],
+                    "bigquery_sql": sql_map["structuring_flag"],
                     "evidence_rows": evidence,
                 }
             )
@@ -532,7 +549,7 @@ def run_all_rules(rows: list[dict[str, Any]], source_name: str = "sample_transac
                     "total_amount_inr": int(daily_total) if float(daily_total).is_integer() else round(daily_total, 2),
                     "evidence_count": len(evidence),
                     "distinct_counterparties": distinct_cp,
-                    "bigquery_sql": BIGQUERY_SQL["large_value_burst_flag"],
+                    "bigquery_sql": sql_map["large_value_burst_flag"],
                     "evidence_rows": evidence,
                 }
             )
@@ -584,7 +601,7 @@ def run_all_rules(rows: list[dict[str, Any]], source_name: str = "sample_transac
                     "total_amount_inr": int(round_total) if float(round_total).is_integer() else round(round_total, 2),
                     "evidence_count": len(evidence),
                     "distinct_counterparties": distinct_cp,
-                    "bigquery_sql": BIGQUERY_SQL["round_amount_fanout_flag"],
+                    "bigquery_sql": sql_map["round_amount_fanout_flag"],
                     "evidence_rows": evidence,
                 }
             )

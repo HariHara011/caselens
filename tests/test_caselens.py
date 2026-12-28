@@ -571,3 +571,36 @@ def test_rate_limiter_protects_sql_endpoint(monkeypatch: pytest.MonkeyPatch) -> 
     assert "retry-after" in third.headers
     RATE_BUCKETS.clear()
 
+
+def test_extended_1200_row_multi_fraud_preset_loads_cleanly() -> None:
+    resp = client.post("/api/analyze/sample?preset=extended")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["dataset"]["row_count"] == 1200
+    assert data["dataset"]["source_name"] == "extended_fraud_mix.csv"
+    assert data["dataset"]["is_synthetic"] is True
+
+    by_rule: dict[str, set[str]] = {}
+    for flag in data["flags"]:
+        by_rule.setdefault(flag["rule_id"], set()).add(flag["account_id"])
+
+    assert {"ACC9101", "ACC9105"}.issubset(by_rule["velocity_flag"])
+    assert {"ACC9102", "ACC9106"}.issubset(by_rule["structuring_flag"])
+    assert {"ACC9103", "ACC9104", "ACC9105"}.issubset(by_rule["large_value_burst_flag"])
+    assert {"ACC9104", "ACC9105"}.issubset(by_rule["round_amount_fanout_flag"])
+
+
+def test_bigquery_env_wiring_updates_sql_and_console_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.main import SAMPLE_CACHE
+
+    SAMPLE_CACHE.clear()
+    monkeypatch.setenv("BIGQUERY_PROJECT_ID", "caselens-prod-demo")
+    monkeypatch.setenv("BIGQUERY_TABLE", "caselens-prod-demo.caselens.transactions")
+
+    resp = client.post("/api/analyze/sample?preset=standard")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["bigquery_console_url"] == "https://console.cloud.google.com/bigquery?project=caselens-prod-demo"
+    assert all("`caselens-prod-demo.caselens.transactions`" in f["bigquery_sql"] for f in body["flags"])
+    SAMPLE_CACHE.clear()
+

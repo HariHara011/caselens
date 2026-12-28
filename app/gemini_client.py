@@ -16,6 +16,8 @@ from typing import Any
 from google import genai
 from google.genai import types
 
+from app.rules import get_bigquery_table_name
+
 CLOSING_LINE = "Analyst decision required — approve, edit, or dismiss."
 
 FORBIDDEN_LEGAL_PHRASES: tuple[str, ...] = (
@@ -98,12 +100,13 @@ def build_grounded_prompt(
     total_display = int(total_inr) if total_inr.is_integer() else round(total_inr, 2)
 
     evidence_json = json.dumps(clean_rows, indent=2, ensure_ascii=False)
+    bq_table = get_bigquery_table_name()
     return (
         "Use only the evidence given. Do not invent accounts, amounts, or dates. Write:\n"
         "1) case summary in 5 plain lines,\n"
         "2) why this pattern matters in 2 lines with no legal conclusion,\n"
         "3) a 5-point investigation checklist,\n"
-        "4) one ready-to-run BigQuery SQL query for the next check.\n"
+        f"4) one ready-to-run BigQuery SQL query for the next check targeting `{bq_table}`.\n"
         f"End with: {CLOSING_LINE}\n\n"
         "--- FLAG METADATA ---\n"
         f"Flag ID: {flag_id}\n"

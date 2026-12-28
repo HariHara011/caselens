@@ -44,7 +44,46 @@ load_dotenv(dotenv_path=BASE_DIR / ".env")
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "index.html"
 SAMPLE_CSV_PATH = BASE_DIR / "data" / "sample_transactions.csv"
+EXTENDED_CSV_PATH = BASE_DIR / "data" / "extended_fraud_mix.csv"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB upload cap
+
+SAMPLE_PRESETS: dict[str, tuple[Path, str]] = {
+    "standard": (SAMPLE_CSV_PATH, "sample_transactions.csv"),
+    "extended": (EXTENDED_CSV_PATH, "extended_fraud_mix.csv"),
+}
+SAMPLE_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _get_bigquery_console_url() -> str | None:
+    proj = os.environ.get("BIGQUERY_PROJECT_ID", "").strip()
+    if proj:
+        return f"https://console.cloud.google.com/bigquery?project={proj}"
+    return None
+
+
+def _load_cached_sample(preset: str = "standard") -> dict[str, Any]:
+    """Load and cache built-in synthetic datasets in RAM for <2ms zero-error verifier response."""
+    if preset not in SAMPLE_PRESETS:
+        raise HTTPException(status_code=400, detail=f"Unknown sample preset '{preset}'.")
+    if preset in SAMPLE_CACHE:
+        return SAMPLE_CACHE[preset]
+
+    csv_path, source_name = SAMPLE_PRESETS[preset]
+    if not csv_path.exists():
+        raise HTTPException(status_code=404, detail=f"Built-in sample file '{source_name}' not found on server.")
+
+    csv_text = csv_path.read_text(encoding="utf-8")
+    rows = parse_and_validate_csv(csv_text)
+    analysis = run_all_rules(rows, source_name=source_name)
+    analysis["dataset"]["sha256"] = compute_dataset_sha256(csv_text)
+    analysis["dataset"]["preset"] = preset
+    cached = {
+        "rows": rows,
+        "dataset": analysis["dataset"],
+        "flags": analysis["flags"],
+    }
+    SAMPLE_CACHE[preset] = cached
+    return cached
 
 # Session Isolation & Memory DoS Guardrails
 SESSION_COOKIE_NAME = "caselens_sid"
@@ -206,6 +245,8 @@ async def healthcheck() -> dict[str, Any]:
         "synthetic_data_badge_enforced": True,
         "gemini_configured": is_gemini_configured(),
         "sample_csv_ready": SAMPLE_CSV_PATH.exists(),
+        "extended_csv_ready": EXTENDED_CSV_PATH.exists(),
+        "bigquery_console_url": _get_bigquery_console_url(),
     }
 
 
@@ -220,25 +261,27 @@ async def index(request: Request, response: Response) -> HTMLResponse:
 
 
 @app.post("/api/analyze/sample")
-async def analyze_sample(request: Request, response: Response) -> dict[str, Any]:
-    """Load the built-in 641-row synthetic dataset into this isolated session."""
-    if not SAMPLE_CSV_PATH.exists():
-        raise HTTPException(status_code=404, detail="Sample CSV file not found on server.")
-
+async def analyze_sample(
+    request: Request,
+    response: Response,
+    preset: Literal["standard", "extended"] = Query(default="standard"),
+) -> dict[str, Any]:
+    """Load a cached built-in synthetic dataset (641-row standard or 1,200-row multi-fraud mix) into this isolated session."""
     _, session = _get_or_create_session(request, response)
-    csv_text = SAMPLE_CSV_PATH.read_text(encoding="utf-8")
-    rows = parse_and_validate_csv(csv_text)
+    cached = _load_cached_sample(preset)
 
     session["decisions"] = {}
     session["drafts"] = {}
-    result = run_all_rules(rows, source_name="sample_transactions.csv")
-    result["dataset"]["sha256"] = compute_dataset_sha256(csv_text)
-    session["rows"] = rows
-    session["dataset"] = result["dataset"]
-    session["flags"] = result["flags"]
-    result["gemini_configured"] = is_gemini_configured()
-    result["decisions"] = session["decisions"]
-    return result
+    session["rows"] = cached["rows"]
+    session["dataset"] = dict(cached["dataset"])
+    session["flags"] = cached["flags"]
+    return {
+        "dataset": session["dataset"],
+        "flags": session["flags"],
+        "gemini_configured": is_gemini_configured(),
+        "bigquery_console_url": _get_bigquery_console_url(),
+        "decisions": session["decisions"],
+    }
 
 
 @app.post("/api/analyze/upload")
@@ -274,6 +317,7 @@ async def analyze_upload(request: Request, response: Response, file: UploadFile 
     session["dataset"] = result["dataset"]
     session["flags"] = result["flags"]
     result["gemini_configured"] = is_gemini_configured()
+    result["bigquery_console_url"] = _get_bigquery_console_url()
     result["decisions"] = session["decisions"]
     return result
 

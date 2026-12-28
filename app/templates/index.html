@@ -336,6 +336,14 @@
               <span class="material-symbols-outlined text-body-md" aria-hidden="true">play_arrow</span>
               <span id="btn-load-sample-label">Load Sample Data (641 Rows)</span>
             </button>
+            <button
+              type="button"
+              id="btn-load-extended"
+              class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-surface-container-low text-light-on-surface border border-light-outline-variant font-label text-label-md hover:bg-light-surface-container transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary focus-visible:ring-offset-2 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <span class="material-symbols-outlined text-body-md text-light-primary" aria-hidden="true">dataset</span>
+              <span id="btn-load-extended-label">Load Multi-Fraud Mix (1,200 Rows · 6 Mule Rings)</span>
+            </button>
           </footer>
         </article>
       </div>
@@ -505,15 +513,27 @@
                   <span class="font-label text-label-md text-light-on-surface">BigQuery Detection Rule SQL</span>
                   <span class="font-label text-label-sm text-light-secondary">Deterministic</span>
                 </div>
-                <button
-                  id="copy-rule-sql-btn"
-                  type="button"
-                  aria-label="Copy BigQuery detection rule SQL"
-                  class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
-                >
-                  <span class="material-symbols-outlined text-label-md" aria-hidden="true">content_copy</span>
-                  <span>Copy SQL</span>
-                </button>
+                <div class="flex items-center gap-gutter-xs">
+                  <a
+                    id="open-bigquery-rule-link"
+                    hidden
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-lowest border border-light-outline-variant text-light-primary hover:bg-light-surface-container font-label text-label-sm transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                  >
+                    <span class="material-symbols-outlined text-label-md" aria-hidden="true">open_in_new</span>
+                    <span>BigQuery</span>
+                  </a>
+                  <button
+                    id="copy-rule-sql-btn"
+                    type="button"
+                    aria-label="Copy BigQuery detection rule SQL"
+                    class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-lowest border border-light-outline-variant text-light-on-surface-variant hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
+                  >
+                    <span class="material-symbols-outlined text-label-md" aria-hidden="true">content_copy</span>
+                    <span>Copy SQL</span>
+                  </button>
+                </div>
               </div>
               <pre id="sql-rule-code" class="font-mono text-mono-sm text-light-on-surface overflow-x-auto leading-relaxed" translate="no"></pre>
             </div>
@@ -699,7 +719,39 @@
         checksOpenMap: {},    // flag_id -> boolean
         decisions: {},        // flag_id -> decision record
         geminiConfigured: false,
+        bigqueryConsoleUrl: null,
       };
+
+      async function fetchJsonWithRetry(url, options = {}, retries = 2) {
+        let lastErr = null;
+        for (let attempt = 0; attempt <= retries; attempt++) {
+          try {
+            const resp = await fetch(url, {
+              credentials: 'same-origin',
+              ...options,
+            });
+            const text = await resp.text();
+            let data = {};
+            try {
+              data = text ? JSON.parse(text) : {};
+            } catch {
+              data = { detail: text || `HTTP ${resp.status}` };
+            }
+            if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt < retries && !url.includes('/api/draft')) {
+              await new Promise(r => setTimeout(r, 350 * (attempt + 1)));
+              continue;
+            }
+            return { resp, data };
+          } catch (err) {
+            lastErr = err;
+            if (attempt < retries) {
+              await new Promise(r => setTimeout(r, 350 * (attempt + 1)));
+              continue;
+            }
+          }
+        }
+        throw lastErr || new Error('Network request failed.');
+      }
 
       // DOM References
       const intakeView = document.getElementById('intake-view');
@@ -860,13 +912,14 @@
 
       function setActiveView(viewName) {
         if (viewName === 'workbench' && !state.dataset) {
-          loadSampleDataset();
+          loadSampleDataset('standard');
           return;
         }
         state.activeView = viewName;
         const isWorkbench = viewName === 'workbench';
         intakeView.hidden = isWorkbench;
         workbenchView.hidden = !isWorkbench;
+        window.scrollTo({ top: 0, behavior: 'instant' });
 
         if (isWorkbench) {
           navWorkbenchBtn.setAttribute('aria-current', 'page');
@@ -1238,10 +1291,22 @@
         state.draftCache = {};
         state.draftErrorMap = {};
         state.editedTextMap = {};
+        state.sqlResultMap = {};
+        state.checksOpenMap = {};
         state.sqlDrawerOpen = false;
         editDraftBox.hidden = true;
         dismissConfirmBox.hidden = true;
         updateGeminiPill(data.gemini_configured);
+        state.bigqueryConsoleUrl = data.bigquery_console_url || null;
+        const bqLink = document.getElementById('open-bigquery-rule-link');
+        if (bqLink) {
+          if (state.bigqueryConsoleUrl) {
+            bqLink.href = state.bigqueryConsoleUrl;
+            bqLink.hidden = false;
+          } else {
+            bqLink.hidden = true;
+          }
+        }
 
         const params = new URLSearchParams(window.location.search);
         const requestedFlag = params.get('flag');
@@ -1254,21 +1319,28 @@
         showToast(`Profiled ${intFormatter.format(state.dataset.row_count)} synthetic rows · ${state.flags.length} flags detected.`);
       }
 
-      async function loadSampleDataset() {
-        const btn = document.getElementById('btn-load-sample');
-        const label = document.getElementById('btn-load-sample-label');
-        btn.disabled = true;
-        label.textContent = 'Profiling 641 rows…';
+      async function loadSampleDataset(preset = 'standard') {
+        const isExtended = preset === 'extended';
+        const btnStd = document.getElementById('btn-load-sample');
+        const btnExt = document.getElementById('btn-load-extended');
+        const labelStd = document.getElementById('btn-load-sample-label');
+        const labelExt = document.getElementById('btn-load-extended-label');
+        if (btnStd) btnStd.disabled = true;
+        if (btnExt) btnExt.disabled = true;
+        if (isExtended && labelExt) labelExt.textContent = 'Profiling 1,200 multi-fraud rows…';
+        else if (labelStd) labelStd.textContent = 'Profiling 641 rows…';
+
         try {
-          const resp = await fetch('/api/analyze/sample', { method: 'POST' });
-          const data = await resp.json();
+          const { resp, data } = await fetchJsonWithRetry(`/api/analyze/sample?preset=${encodeURIComponent(preset)}`, { method: 'POST' });
           if (!resp.ok) throw new Error(data.detail || 'Could not load sample dataset.');
           await applyAnalysisPayload(data);
         } catch (err) {
           showError('Could not load sample dataset', err.message || String(err));
         } finally {
-          btn.disabled = false;
-          label.textContent = 'Load Sample Data (641 Rows)';
+          if (btnStd) btnStd.disabled = false;
+          if (btnExt) btnExt.disabled = false;
+          if (labelStd) labelStd.textContent = 'Load Sample Data (641 Rows)';
+          if (labelExt) labelExt.textContent = 'Load Multi-Fraud Mix (1,200 Rows · 6 Mule Rings)';
         }
       }
 
@@ -1280,8 +1352,7 @@
         const formData = new FormData();
         formData.append('file', file);
         try {
-          const resp = await fetch('/api/analyze/upload', { method: 'POST', body: formData });
-          const data = await resp.json();
+          const { resp, data } = await fetchJsonWithRetry('/api/analyze/upload', { method: 'POST', body: formData });
           if (!resp.ok) throw new Error(data.detail || 'CSV validation failed.');
           statusEl.textContent = `Loaded: ${file.name} · ${intFormatter.format(data.dataset.row_count)} rows`;
           await applyAnalysisPayload(data);
@@ -1302,7 +1373,7 @@
         renderCopilotPanel(flag);
 
         try {
-          const resp = await fetch('/api/draft', {
+          const { resp, data } = await fetchJsonWithRetry('/api/draft', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1313,8 +1384,7 @@
               summary_metric: flag.summary_metric,
               evidence_rows: flag.evidence_rows,
             }),
-          });
-          const data = await resp.json();
+          }, 1);
           if (!resp.ok) {
             state.draftErrorMap[flag.flag_id] = {
               title: data.error_code === 'GEMINI_API_KEY_MISSING'
@@ -1333,7 +1403,7 @@
           state.draftErrorMap[flag.flag_id] = {
             title: 'Network Error Contacting Draft Endpoint',
             detail: err.message || String(err),
-            remediation: 'Check that the local CaseLens server is running.',
+            remediation: 'Check that the CaseLens server is running and reachable.',
           };
         } finally {
           state.draftLoadingId = null;
@@ -1345,7 +1415,7 @@
         const flag = state.flags.find(f => f.flag_id === state.selectedFlagId);
         if (!flag) return;
         try {
-          const resp = await fetch('/api/decision', {
+          const { resp, data } = await fetchJsonWithRetry('/api/decision', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1356,7 +1426,6 @@
               analyst_comment: analystComment || '',
             }),
           });
-          const data = await resp.json();
           if (!resp.ok) throw new Error(data.detail || 'Could not save decision.');
           state.decisions[flag.flag_id] = data.record;
           editDraftBox.hidden = true;
@@ -1381,7 +1450,8 @@
       // Wire Up Event Listeners
       navIntakeBtn.addEventListener('click', () => setActiveView('intake'));
       navWorkbenchBtn.addEventListener('click', () => setActiveView('workbench'));
-      document.getElementById('btn-load-sample').addEventListener('click', loadSampleDataset);
+      document.getElementById('btn-load-sample').addEventListener('click', () => loadSampleDataset('standard'));
+      document.getElementById('btn-load-extended').addEventListener('click', () => loadSampleDataset('extended'));
       document.getElementById('btn-dismiss-error').addEventListener('click', clearError);
 
       document.getElementById('csv-file-input').addEventListener('change', e => {
@@ -1431,12 +1501,11 @@
         state.sqlResultMap[flag.flag_id] = { loading: true, error: null, data: null };
         renderCopilotPanel(flag);
         try {
-          const resp = await fetch('/api/sql/run', {
+          const { resp, data } = await fetchJsonWithRetry('/api/sql/run', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sql: sqlText }),
           });
-          const data = await resp.json();
           if (!resp.ok) {
             state.sqlResultMap[flag.flag_id] = { loading: false, error: data.detail || 'SQL execution failed.', data: null };
           } else {
@@ -1529,15 +1598,17 @@
         submitDecision('dismissed', note, dismissReasonInput.value.trim());
       });
 
-      // Boot: Check health & auto-load workbench if ?view=workbench or ?flag=... in URL
-      fetch('/healthz')
-        .then(r => r.json())
-        .then(info => updateGeminiPill(info.gemini_configured))
+      // Boot: Check health & auto-load workbench only if ?view=workbench or ?flag=... in URL
+      fetchJsonWithRetry('/healthz', {}, 2)
+        .then(({ data }) => {
+          updateGeminiPill(data.gemini_configured);
+          state.bigqueryConsoleUrl = data.bigquery_console_url || null;
+        })
         .catch(() => updateGeminiPill(false));
 
       const initialParams = new URLSearchParams(window.location.search);
       if (initialParams.get('view') === 'workbench' || initialParams.get('flag')) {
-        loadSampleDataset();
+        loadSampleDataset(initialParams.get('preset') === 'extended' ? 'extended' : 'standard');
       }
     })();
   </script>
