@@ -19,10 +19,9 @@ from app.gemini_client import (
 )
 from app.rules import CSVValidationError, parse_and_validate_csv, run_all_rules
 
-# Load local .env if present (no-op in Cloud Run where env vars / Secret Manager are injected)
-load_dotenv()
-
 BASE_DIR = Path(__file__).resolve().parent.parent
+# Load local .env if present (no-op in Cloud Run where env vars / Secret Manager are injected)
+load_dotenv(dotenv_path=BASE_DIR / ".env")
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "index.html"
 SAMPLE_CSV_PATH = BASE_DIR / "data" / "sample_transactions.csv"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB guardrail

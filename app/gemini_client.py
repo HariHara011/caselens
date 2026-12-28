@@ -137,7 +137,7 @@ async def generate_investigation_draft(
     candidate_models: list[str] = []
     if configured_model:
         candidate_models.append(configured_model)
-    for fallback in ("gemini-helium", "gemini-3.5-flash-lite", "gemini-2.5-flash"):
+    for fallback in ("gemini-helium", "gemini-3.5-flash-lite", "gemini-3.8-flash"):
         if fallback not in candidate_models:
             candidate_models.append(fallback)
 
@@ -145,7 +145,7 @@ async def generate_investigation_draft(
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         temperature=0.1,
-        max_output_tokens=1200,
+        max_output_tokens=4096,
     )
 
     last_exc: Exception | None = None
