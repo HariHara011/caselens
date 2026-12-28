@@ -757,6 +757,13 @@
           .replace(/'/g, '&#39;');
       }
 
+      function formatInlineCode(str) {
+        return escapeHtml(str).replace(
+          /`([^`]+)`/g,
+          '<code class="rounded bg-light-surface-container-low px-1 py-0.5 font-mono text-mono-sm text-light-on-surface" translate="no">$1</code>'
+        );
+      }
+
       function formatInr(amount) {
         return inrFormatter.format(Number(amount || 0));
       }
@@ -979,11 +986,11 @@
                     class="w-full text-left flex items-start gap-gutter-xs rounded px-1 py-0.5 font-body text-body-sm text-light-on-surface hover:bg-light-surface-container-low transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
                   >
                     <span class="material-symbols-outlined text-body-md ${checked ? 'text-success' : 'text-light-primary'} shrink-0 mt-0.5" aria-hidden="true">${checked ? 'check_box' : 'check_box_outline_blank'}</span>
-                    <span class="${checked ? 'line-through text-light-on-surface-variant' : ''}">${escapeHtml(text)}</span>
+                    <span class="${checked ? 'line-through text-light-on-surface-variant' : ''}">${formatInlineCode(text)}</span>
                   </button>
                 `;
               } else {
-                html += `<p class="font-body text-body-sm text-light-on-surface leading-relaxed" style="text-wrap: pretty;">${escapeHtml(line.replace(/\*\*/g, ''))}</p>`;
+                html += `<p class="font-body text-body-sm text-light-on-surface leading-relaxed" style="text-wrap: pretty;">${formatInlineCode(line.replace(/\*\*/g, ''))}</p>`;
               }
             }
           }
