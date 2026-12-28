@@ -8,7 +8,10 @@ exact BigQuery Standard SQL query and the exact triggering CSV rows.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import re
+import time
 from typing import Any
 
 import duckdb
@@ -72,6 +75,133 @@ ORDER BY distinct_counterparties DESC, round_total_inr DESC;""",
 
 class CSVValidationError(ValueError):
     """Raised when an uploaded CSV fails schema or data validation."""
+
+
+class SQLSafetyError(ValueError):
+    """Raised when a follow-up SQL query violates read-only execution rules."""
+
+
+FORBIDDEN_SQL_PATTERN = re.compile(
+    r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|CREATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|"
+    r"PRAGMA|CALL|LOAD|INSTALL|SET|TRUNCATE|GRANT|REVOKE|READ_CSV|READ_CSV_AUTO|"
+    r"READ_PARQUET|READ_JSON|GLOB|SYSTEM)\b",
+    re.IGNORECASE,
+)
+
+
+def compute_dataset_sha256(csv_text: str) -> str:
+    """Compute a deterministic SHA-256 fingerprint for dataset provenance."""
+    return hashlib.sha256(csv_text.encode("utf-8")).hexdigest()
+
+
+def adapt_bigquery_to_duckdb(raw_sql: str) -> str:
+    """Translate common BigQuery Standard SQL expressions to local DuckDB SQL."""
+    # Remove single-line -- comments and /* */ block comments
+    no_block = re.sub(r"/\*[\s\S]*?\*/", " ", raw_sql)
+    no_line = re.sub(r"--[^\n]*", " ", no_block)
+    cleaned = no_line.strip().rstrip(";").strip()
+    if not cleaned:
+        raise SQLSafetyError("SQL query is empty.")
+    if ";" in cleaned:
+        raise SQLSafetyError("Multiple SQL statements are not allowed; run one SELECT query at a time.")
+    if not re.match(r"^(SELECT|WITH)\b", cleaned, re.IGNORECASE):
+        raise SQLSafetyError("Only read-only SELECT or WITH queries are permitted.")
+    if FORBIDDEN_SQL_PATTERN.search(cleaned):
+        raise SQLSafetyError("Query contains a blocked keyword; only read-only analytical SELECT queries are allowed.")
+
+    sql = cleaned
+    # Map BigQuery backticked table placeholders to our local in-memory transactions table
+    sql = re.sub(
+        r"`[^`]*(?:transactions|synthetic_txns|txns)[^`]*`",
+        "transactions",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\b[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.(?:transactions|synthetic_txns)\b",
+        "transactions",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    # Translate common BigQuery date/type idioms
+    sql = re.sub(r"\bDATE\s*\(\s*TIMESTAMP\s*\(\s*txn_ts\s*\)\s*\)", "CAST(SUBSTR(txn_ts, 1, 10) AS DATE)", sql, flags=re.IGNORECASE)
+    sql = re.sub(r"\bDATE\s*\(\s*txn_ts\s*\)", "CAST(SUBSTR(txn_ts, 1, 10) AS DATE)", sql, flags=re.IGNORECASE)
+    sql = re.sub(r"\bTIMESTAMP\s*\(\s*txn_ts\s*\)", "CAST(txn_ts AS TIMESTAMP)", sql, flags=re.IGNORECASE)
+    sql = re.sub(r"\bINT64\b", "BIGINT", sql, flags=re.IGNORECASE)
+    sql = re.sub(r"\bFLOAT64\b", "DOUBLE", sql, flags=re.IGNORECASE)
+    sql = re.sub(r"\bSTRING\b", "VARCHAR", sql, flags=re.IGNORECASE)
+    # Strip any leftover backticks around identifiers
+    sql = sql.replace("`", "")
+    return sql
+
+
+def run_readonly_followup_sql(rows: list[dict[str, Any]], raw_sql: str, max_rows: int = 100) -> dict[str, Any]:
+    """Execute a validated read-only SELECT query against the loaded batch in DuckDB."""
+    duckdb_sql = adapt_bigquery_to_duckdb(raw_sql)
+    t0 = time.perf_counter()
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TABLE transactions (
+                txn_id VARCHAR,
+                account_id VARCHAR,
+                txn_ts VARCHAR,
+                txn_date VARCHAR,
+                amount_inr DOUBLE,
+                channel VARCHAR,
+                counterparty_id VARCHAR
+            )
+            """
+        )
+        con.executemany(
+            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    r["txn_id"],
+                    r["account_id"],
+                    r["txn_ts"],
+                    r["txn_ts"][:10],
+                    float(r["amount_inr"]),
+                    r["channel"],
+                    r["counterparty_id"],
+                )
+                for r in rows
+            ],
+        )
+        # Lock DuckDB against external file access after populating the in-memory table
+        con.execute("SET enable_external_access = false;")
+        cur = con.execute(duckdb_sql)
+        columns = [desc[0] for desc in cur.description] if cur.description else []
+        fetched = cur.fetchmany(max_rows + 1)
+        truncated = len(fetched) > max_rows
+        records = fetched[:max_rows]
+
+        serialized_rows: list[dict[str, Any]] = []
+        for rec in records:
+            item: dict[str, Any] = {}
+            for col, val in zip(columns, rec):
+                if isinstance(val, float) and val.is_integer():
+                    item[col] = int(val)
+                elif hasattr(val, "isoformat"):
+                    item[col] = val.isoformat()
+                else:
+                    item[col] = val
+            serialized_rows.append(item)
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        return {
+            "columns": columns,
+            "rows": serialized_rows,
+            "row_count": len(serialized_rows),
+            "truncated": truncated,
+            "elapsed_ms": elapsed_ms,
+            "executed_sql": duckdb_sql,
+        }
+    except duckdb.Error as exc:
+        raise SQLSafetyError(f"SQL execution error: {exc}") from exc
+    finally:
+        con.close()
 
 
 def format_inr(amount: float | int) -> str:

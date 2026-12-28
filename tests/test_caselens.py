@@ -1,20 +1,28 @@
-"""Automated verification suite for CaseLens SQL rules, grounding lock, and FastAPI routes."""
+"""Comprehensive verification suite for CaseLens SQL rules, CSV upload validation,
+strict Gemini grounding, security guardrails, and human-in-the-loop analyst workflow.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
-from app.gemini_client import CLOSING_LINE, build_grounded_prompt
+from app.gemini_client import CLOSING_LINE, build_grounded_prompt, verify_draft_grounding
 from app.main import SAMPLE_CSV_PATH, app
-from app.rules import parse_and_validate_csv, run_all_rules
+from app.rules import format_inr, parse_and_validate_csv, run_all_rules
 
 client = TestClient(app)
 
 
-def test_sample_csv_exact_641_rows_and_planted_hits() -> None:
+# ---------------------------------------------------------------------------
+# 1. Sample Dataset & All 4 Deterministic SQL Rules
+# ---------------------------------------------------------------------------
+
+
+def test_sample_csv_exact_641_rows_and_all_four_rules() -> None:
     csv_text = Path(SAMPLE_CSV_PATH).read_text(encoding="utf-8")
     rows = parse_and_validate_csv(csv_text)
     assert len(rows) == 641
@@ -22,34 +30,148 @@ def test_sample_csv_exact_641_rows_and_planted_hits() -> None:
     result = run_all_rules(rows)
     assert result["dataset"]["row_count"] == 641
     assert result["dataset"]["is_synthetic"] is True
+    assert result["dataset"]["rules_evaluated"] == 4
 
-    flags = {f["flag_id"]: f for f in result["flags"]}
+    flags = result["flags"]
+    assert len(flags) == 5
 
-    # 1. Velocity: ACC9001 -> 18 txns
-    vel = [f for f in result["flags"] if f["rule_id"] == "velocity_flag"]
+    # Every flag must carry non-empty BigQuery SQL and strictly matching evidence rows
+    for flag in flags:
+        assert "SELECT" in flag["bigquery_sql"]
+        assert len(flag["evidence_rows"]) == flag["evidence_count"]
+        assert all(r["account_id"] == flag["account_id"] for r in flag["evidence_rows"])
+
+    # Rule 1: Velocity (ACC9001, 18 txns)
+    vel = [f for f in flags if f["rule_id"] == "velocity_flag"]
     assert len(vel) == 1
     assert vel[0]["account_id"] == "ACC9001"
     assert vel[0]["evidence_count"] == 18
 
-    # 2. Structuring-like: ACC9002 -> 7 txns, ₹68,340
-    struct = [f for f in result["flags"] if f["rule_id"] == "structuring_flag"]
+    # Rule 2: Structuring-like (ACC9002, 7 txns, ₹68,340)
+    struct = [f for f in flags if f["rule_id"] == "structuring_flag"]
     assert len(struct) == 1
     assert struct[0]["account_id"] == "ACC9002"
     assert struct[0]["evidence_count"] == 7
     assert struct[0]["total_amount_inr"] == 68340
-    assert "structuring_flag__ACC9002" in flags
+    assert all(9000 <= r["amount_inr"] <= 9999 for r in struct[0]["evidence_rows"])
 
-    # 3. Large-value burst: ACC9003 (₹2,71,000) & ACC9004 (₹5,00,000)
-    burst = {f["account_id"]: f for f in result["flags"] if f["rule_id"] == "large_value_burst_flag"}
+    # Rule 3: Large-value burst (ACC9003 ₹2,71,000 & ACC9004 ₹5,00,000)
+    burst = {f["account_id"]: f for f in flags if f["rule_id"] == "large_value_burst_flag"}
     assert set(burst.keys()) == {"ACC9003", "ACC9004"}
     assert burst["ACC9003"]["total_amount_inr"] == 271000
     assert burst["ACC9004"]["total_amount_inr"] == 500000
 
-    # 4. Round-amount fan-out: ACC9004 -> 10 distinct counterparties
-    fanout = [f for f in result["flags"] if f["rule_id"] == "round_amount_fanout_flag"]
+    # Rule 4: Round-amount fan-out (ACC9004, 10 distinct counterparties)
+    fanout = [f for f in flags if f["rule_id"] == "round_amount_fanout_flag"]
     assert len(fanout) == 1
     assert fanout[0]["account_id"] == "ACC9004"
     assert fanout[0]["distinct_counterparties"] == 10
+    assert all(r["amount_inr"] % 10000 == 0 for r in fanout[0]["evidence_rows"])
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [
+        (500, "₹500"),
+        (9850, "₹9,850"),
+        (68340, "₹68,340"),
+        (271000, "₹2,71,000"),
+        (500000, "₹5,00,000"),
+        (3572600, "₹35,72,600"),
+    ],
+)
+def test_indian_rupee_formatting(amount: int, expected: str) -> None:
+    assert format_inr(amount) == expected
+
+
+# ---------------------------------------------------------------------------
+# 2. Custom CSV Upload — Valid, Zero-Flag, and Malformed Inputs
+# ---------------------------------------------------------------------------
+
+
+def test_custom_csv_upload_detects_planted_structuring() -> None:
+    csv_body = (
+        "txn_id,account_id,txn_ts,amount_inr,channel,counterparty_id\n"
+        "T1,ACC7777,2026-12-25T10:00:00Z,9100,UPI,CP101\n"
+        "T2,ACC7777,2026-12-25T11:00:00Z,9200,UPI,CP102\n"
+        "T3,ACC7777,2026-12-25T12:00:00Z,9300,NEFT,CP103\n"
+        "T4,ACC7777,2026-12-25T13:00:00Z,9400,UPI,CP104\n"
+        "T5,ACC8888,2026-12-25T14:00:00Z,1200,UPI,CP105\n"
+    )
+    resp = client.post(
+        "/api/analyze/upload",
+        files={"file": ("custom_batch.csv", csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["dataset"]["row_count"] == 5
+    assert data["dataset"]["source_name"] == "custom_batch.csv"
+    assert len(data["flags"]) == 1
+    assert data["flags"][0]["rule_id"] == "structuring_flag"
+    assert data["flags"][0]["account_id"] == "ACC7777"
+    assert data["flags"][0]["total_amount_inr"] == 37000
+    assert data["flags"][0]["evidence_count"] == 4
+
+
+def test_custom_csv_upload_clean_batch_returns_zero_flags() -> None:
+    csv_body = (
+        "txn_id,account_id,txn_ts,amount_inr,channel,counterparty_id\n"
+        "T1,ACC1001,2026-12-25T10:00:00Z,1250,UPI,CP101\n"
+        "T2,ACC1002,2026-12-25T11:00:00Z,3400,NEFT,CP102\n"
+    )
+    resp = client.post(
+        "/api/analyze/upload",
+        files={"file": ("clean.csv", csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["dataset"]["row_count"] == 2
+    assert data["flags"] == []
+
+
+def test_upload_rejects_non_csv_extension() -> None:
+    resp = client.post(
+        "/api/analyze/upload",
+        files={"file": ("notes.txt", b"hello world", "text/plain")},
+    )
+    assert resp.status_code == 400
+    assert ".csv" in resp.json()["detail"].lower()
+
+
+def test_upload_rejects_missing_required_columns() -> None:
+    bad_csv = "txn_id,account_id,txn_ts,amount_inr,channel\nT1,ACC1,2026-12-25T10:00:00Z,500,UPI\n"
+    resp = client.post(
+        "/api/analyze/upload",
+        files={"file": ("missing_col.csv", bad_csv.encode("utf-8"), "text/csv")},
+    )
+    assert resp.status_code == 400
+    assert "counterparty_id" in resp.json()["detail"]
+
+
+def test_upload_rejects_negative_amount() -> None:
+    bad_csv = (
+        "txn_id,account_id,txn_ts,amount_inr,channel,counterparty_id\n"
+        "T1,ACC1,2026-12-25T10:00:00Z,-500,UPI,CP1\n"
+    )
+    resp = client.post(
+        "/api/analyze/upload",
+        files={"file": ("neg.csv", bad_csv.encode("utf-8"), "text/csv")},
+    )
+    assert resp.status_code == 400
+    assert "negative" in resp.json()["detail"].lower()
+
+
+def test_upload_rejects_empty_csv() -> None:
+    resp = client.post(
+        "/api/analyze/upload",
+        files={"file": ("empty.csv", b"", "text/csv")},
+    )
+    assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 3. Strict Grounding, Secrets Hygiene & Missing API Key Handling
+# ---------------------------------------------------------------------------
 
 
 def test_strict_grounding_prompt_contains_only_flag_rows() -> None:
@@ -74,7 +196,7 @@ def test_strict_grounding_prompt_contains_only_flag_rows() -> None:
     assert CLOSING_LINE in prompt
 
 
-def test_missing_api_key_handled_gracefully(monkeypatch) -> None:
+def test_missing_api_key_handled_gracefully(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_GENAI_USE_ENTERPRISE", raising=False)
 
@@ -119,9 +241,31 @@ def test_mixed_account_evidence_rejected() -> None:
         },
     )
     assert resp.status_code == 400
+    assert "mixed accounts" in resp.json()["detail"].lower()
 
 
-def test_mocked_draft_and_human_decision_flow() -> None:
+def test_healthz_and_homepage_expose_no_secrets() -> None:
+    health_resp = client.get("/healthz")
+    assert health_resp.status_code == 200
+    health_json = health_resp.json()
+    assert health_json["status"] == "ok"
+    assert isinstance(health_json["gemini_configured"], bool)
+    assert "AIza" not in health_resp.text
+
+    page_resp = client.get("/")
+    assert page_resp.status_code == 200
+    html = page_resp.text
+    assert "Synthetic Data" in html
+    assert "Load Sample Data (641 Rows)" in html
+    assert "AIza" not in html
+
+
+# ---------------------------------------------------------------------------
+# 4. Human-in-the-Loop Decision Workflow (Approve, Edit, Dismiss)
+# ---------------------------------------------------------------------------
+
+
+def test_mocked_draft_and_full_human_decision_states() -> None:
     sample_resp = client.post("/api/analyze/sample").json()
     acc9002_flag = next(f for f in sample_resp["flags"] if f["flag_id"] == "structuring_flag__ACC9002")
 
@@ -153,23 +297,148 @@ def test_mocked_draft_and_human_decision_flow() -> None:
         assert draft_resp.status_code == 200
         assert draft_resp.json()["draft_markdown"].endswith(CLOSING_LINE)
 
-    dec_resp = client.post(
+    # Approve
+    r_approve = client.post(
         "/api/decision",
         json={
-            "flag_id": acc9002_flag["flag_id"],
+            "flag_id": "structuring_flag__ACC9002",
             "account_id": "ACC9002",
             "decision": "approved",
             "final_note": mock_return["draft_markdown"],
         },
     )
-    assert dec_resp.status_code == 200
-    assert dec_resp.json()["record"]["status_label"] == "Approved"
+    assert r_approve.status_code == 200
+    assert r_approve.json()["record"]["status_label"] == "Approved"
+
+    # Edit & Approve
+    r_edit = client.post(
+        "/api/decision",
+        json={
+            "flag_id": "velocity_flag__ACC9001__2026-12-20",
+            "account_id": "ACC9001",
+            "decision": "edited_approved",
+            "final_note": "Analyst edited note confirming merchant checkout burst.",
+        },
+    )
+    assert r_edit.status_code == 200
+    assert r_edit.json()["record"]["status_label"] == "Edited & Approved"
+
+    # Dismiss with rationale
+    r_dismiss = client.post(
+        "/api/decision",
+        json={
+            "flag_id": "large_value_burst_flag__ACC9003__2026-12-21",
+            "account_id": "ACC9003",
+            "decision": "dismissed",
+            "analyst_comment": "Verified scheduled supplier invoice settlement.",
+        },
+    )
+    assert r_dismiss.status_code == 200
+    assert r_dismiss.json()["record"]["status_label"] == "Dismissed"
+
+    # Listing all recorded decisions
+    list_resp = client.get("/api/decisions")
+    assert list_resp.status_code == 200
+    decisions = list_resp.json()["decisions"]
+    assert len(decisions) == 3
+    assert decisions["structuring_flag__ACC9002"]["status_label"] == "Approved"
+    assert decisions["velocity_flag__ACC9001__2026-12-20"]["status_label"] == "Edited & Approved"
+    assert decisions["large_value_burst_flag__ACC9003__2026-12-21"]["status_label"] == "Dismissed"
 
 
-def test_homepage_contains_synthetic_badge_and_no_secrets() -> None:
-    resp = client.get("/")
-    assert resp.status_code == 200
-    html = resp.text
-    assert "Synthetic Data" in html
-    assert "Load Sample Data (641 Rows)" in html
-    assert "AIza" not in html
+def test_decision_rejects_unauthorized_auto_filing_state() -> None:
+    resp = client.post(
+        "/api/decision",
+        json={
+            "flag_id": "structuring_flag__ACC9002",
+            "account_id": "ACC9002",
+            "decision": "auto_filed",
+        },
+    )
+    assert resp.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# 5. Grounding Verifier, Read-Only Follow-Up SQL Runner & Audit Pack Export
+# ---------------------------------------------------------------------------
+
+
+def test_grounding_verifier_passes_clean_draft_and_catches_hallucinations() -> None:
+    evidence = [
+        {
+            "txn_id": "TXN100115",
+            "account_id": "ACC9002",
+            "txn_ts": "2026-12-19T10:14:22Z",
+            "amount_inr": 9850,
+            "channel": "UPI",
+            "counterparty_id": "CP8201",
+        }
+    ]
+    clean_draft = f"Account ACC9002 sent TXN100115 to CP8201 for ₹9,850.\n\n{CLOSING_LINE}"
+    ok_res = verify_draft_grounding(clean_draft, account_id="ACC9002", evidence_rows=evidence)
+    assert ok_res["all_passed"] is True
+    assert ok_res["passed_count"] == 4
+
+    bad_draft = "ACC9002 and ACC9004 sent TXN999999 — money laundering confirmed."
+    bad_res = verify_draft_grounding(bad_draft, account_id="ACC9002", evidence_rows=evidence)
+    assert bad_res["all_passed"] is False
+    assert bad_res["passed_count"] == 0
+
+
+def test_readonly_followup_sql_executes_bigquery_style_select_and_blocks_mutations() -> None:
+    sample_resp = client.post("/api/analyze/sample")
+    assert sample_resp.status_code == 200
+    assert len(sample_resp.json()["dataset"]["sha256"]) == 64
+
+    bq_query = """
+    -- Check ACC9002 across counterparties
+    SELECT counterparty_id, COUNT(*) AS hits, SUM(amount_inr) AS total_inr
+    FROM `project_id.dataset_id.transactions`
+    WHERE account_id = 'ACC9002'
+    GROUP BY counterparty_id
+    ORDER BY total_inr DESC;
+    """
+    run_resp = client.post("/api/sql/run", json={"sql": bq_query})
+    assert run_resp.status_code == 200
+    body = run_resp.json()
+    assert body["row_count"] == 4
+    assert sum(r["total_inr"] for r in body["rows"]) == 68340
+
+    # Security: mutations, stacked statements, and file reads MUST be blocked
+    for malicious in (
+        "DROP TABLE transactions",
+        "DELETE FROM transactions WHERE account_id = 'ACC9002'",
+        "SELECT * FROM transactions; DROP TABLE transactions",
+        "SELECT * FROM read_csv_auto('/etc/passwd')",
+    ):
+        bad_resp = client.post("/api/sql/run", json={"sql": malicious})
+        assert bad_resp.status_code == 400
+
+
+def test_audit_pack_export_markdown_and_json() -> None:
+    client.post("/api/analyze/sample")
+    client.post(
+        "/api/decision",
+        json={
+            "flag_id": "structuring_flag__ACC9002",
+            "account_id": "ACC9002",
+            "decision": "approved",
+            "final_note": f"Reviewed ACC9002.\n\n{CLOSING_LINE}",
+        },
+    )
+
+    md_resp = client.get("/api/export/audit-pack?fmt=markdown")
+    assert md_resp.status_code == 200
+    assert "# CaseLens Compliance Audit Packet" in md_resp.text
+    assert "Synthetic Data" in md_resp.text
+    assert "ACC9002" in md_resp.text
+    assert "Approved" in md_resp.text
+
+    json_resp = client.get("/api/export/audit-pack?fmt=json")
+    assert json_resp.status_code == 200
+    data = json_resp.json()
+    assert data["schema_version"] == "caselens-audit-pack/1.0"
+    assert data["summary"]["flags_detected"] == 5
+    assert data["summary"]["decisions_recorded"] == 1
+    assert len(data["dataset_provenance"]["sha256"]) == 64
+

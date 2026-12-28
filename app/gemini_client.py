@@ -10,12 +10,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 from google import genai
 from google.genai import types
 
 CLOSING_LINE = "Analyst decision required — approve, edit, or dismiss."
+
+FORBIDDEN_LEGAL_PHRASES: tuple[str, ...] = (
+    "money laundering confirmed",
+    "guilty of money laundering",
+    "illegal structuring proven",
+    "criminal activity confirmed",
+    "definitely illegal",
+    "proven fraud",
+)
 
 SYSTEM_INSTRUCTION = """You are CaseLens, an evidence-first compliance investigation copilot.
 Use only the evidence given. Do not invent accounts, amounts, or dates.
@@ -103,6 +113,73 @@ def _ensure_closing_line(text: str) -> str:
     return f"{stripped}\n\n{CLOSING_LINE}"
 
 
+def verify_draft_grounding(
+    draft_text: str,
+    *,
+    account_id: str,
+    evidence_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Deterministically verify that the Gemini draft has zero hallucinated IDs or legal conclusions."""
+    allowed_txns = {str(r.get("txn_id", "")).upper() for r in evidence_rows if r.get("txn_id")}
+    allowed_cps = {str(r.get("counterparty_id", "")).upper() for r in evidence_rows if r.get("counterparty_id")}
+
+    cited_accounts = sorted(set(re.findall(r"\bACC\d+\b", draft_text.upper())))
+    unseen_accounts = [acc for acc in cited_accounts if acc != account_id.upper()]
+
+    cited_txns = sorted(set(re.findall(r"\bTXN\d+\b", draft_text.upper())))
+    unseen_txns = [txn for txn in cited_txns if txn not in allowed_txns]
+
+    cited_cps = sorted(set(re.findall(r"\bCP[A-Z0-9_]*\d+\b", draft_text.upper())))
+    unseen_cps = [cp for cp in cited_cps if cp not in allowed_cps]
+
+    lower_draft = draft_text.lower()
+    flagged_legal_phrases = [p for p in FORBIDDEN_LEGAL_PHRASES if p in lower_draft]
+
+    has_closing_prompt = draft_text.strip().endswith(CLOSING_LINE)
+
+    checks = [
+        {
+            "id": "no_unseen_accounts",
+            "label": "Zero unseen account IDs",
+            "passed": len(unseen_accounts) == 0,
+            "detail": f"Cited: {', '.join(cited_accounts) or account_id}"
+            if not unseen_accounts
+            else f"Unseen account(s): {', '.join(unseen_accounts)}",
+        },
+        {
+            "id": "no_unseen_txns",
+            "label": "All cited TXN & counterparty IDs verified",
+            "passed": len(unseen_txns) == 0 and len(unseen_cps) == 0,
+            "detail": f"{len(cited_txns)} TXN IDs & {len(cited_cps)} counterparties matched evidence"
+            if (not unseen_txns and not unseen_cps)
+            else f"Unseen IDs: {', '.join(unseen_txns + unseen_cps)}",
+        },
+        {
+            "id": "no_legal_conclusion",
+            "label": "Objective tone (no legal conclusion)",
+            "passed": len(flagged_legal_phrases) == 0,
+            "detail": "No conclusory legal claims detected"
+            if not flagged_legal_phrases
+            else f"Flagged phrase(s): {', '.join(flagged_legal_phrases)}",
+        },
+        {
+            "id": "closing_prompt_present",
+            "label": "Human-in-the-loop sign-off line present",
+            "passed": has_closing_prompt,
+            "detail": CLOSING_LINE if has_closing_prompt else "Closing prompt missing",
+        },
+    ]
+
+    passed_count = sum(1 for c in checks if c["passed"])
+    return {
+        "all_passed": passed_count == len(checks),
+        "passed_count": passed_count,
+        "total_checks": len(checks),
+        "cited_txns_count": len(cited_txns),
+        "checks": checks,
+    }
+
+
 async def generate_investigation_draft(
     *,
     flag_id: str,
@@ -162,11 +239,17 @@ async def generate_investigation_draft(
 
             final_draft = _ensure_closing_line(draft_raw)
             total_inr = sum(float(r.get("amount_inr", 0)) for r in clean_rows)
+            verification = verify_draft_grounding(
+                final_draft,
+                account_id=account_id,
+                evidence_rows=clean_rows,
+            )
             return {
                 "flag_id": flag_id,
                 "account_id": account_id,
                 "draft_markdown": final_draft,
                 "closing_line": CLOSING_LINE,
+                "grounding_verification": verification,
                 "grounding_audit": {
                     "account_id": account_id,
                     "evidence_rows_sent": len(clean_rows),
