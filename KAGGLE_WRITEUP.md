@@ -6,11 +6,15 @@
 - **Focus Theme / Track:** **Finance** (Automated risk modeling, fraud detection, and banking agents) · Main Track: **Gemini 4 Sprints**
 - **Public GitHub Repo:** `https://github.com/HariHara011/caselens`
 - **Public Project Link (Live Cloud Run):** `https://caselens-431529065879.asia-south1.run.app`
-- **Public Demo Video:** *(Paste your public YouTube / Loom demo video URL here)*
+- **Public Demo Video (YouTube):** `https://youtu.be/ALRK6b0Q6aA`
 
 ---
 
 ## Writeup Body (Copy Below Into Kaggle Writeup)
+
+- **Live Cloud Run App:** https://caselens-431529065879.asia-south1.run.app
+- **Public GitHub Repo (Apache 2.0):** https://github.com/HariHara011/caselens
+- **Demo Video (3:55 Walkthrough):** https://youtu.be/ALRK6b0Q6aA
 
 ### Problem Statement
 Financial compliance and AML analysts reviewing high-volume UPI and NEFT payment batches face a costly bottleneck. Traditional alert engines output opaque "black-box" risk scores without showing why an account was flagged, forcing analysts to write repetitive SQL queries and stitch spreadsheets together before drafting a single case note. Conversely, pasting an entire raw transaction CSV into an LLM creates severe privacy, hallucination, and regulatory risk—models invent transaction IDs, leak unrelated customer records, or make unauthorized legal accusations.
