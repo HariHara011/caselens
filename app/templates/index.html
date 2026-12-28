@@ -1,0 +1,1256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>CaseLens — Evidence-First Compliance Investigation Copilot</title>
+  <link rel="preconnect" href="https://cdn.tailwindcss.com" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      color-scheme: light;
+    }
+    @media (pointer: fine) {
+      html {
+        overscroll-behavior: none;
+      }
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    .panel-scroll {
+      overscroll-behavior: contain;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased selection:bg-sky-100 selection:text-slate-900 overflow-x-hidden">
+  <!-- Skip Link for Keyboard Accessibility -->
+  <a
+    href="#main-content"
+    class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:ring-2 focus:ring-sky-400"
+  >
+    Skip to Main Content
+  </a>
+
+  <!-- Live Polite Announcer for Screen Readers -->
+  <div id="live-announcer" aria-live="polite" aria-atomic="true" class="sr-only"></div>
+
+  <!-- Institutional Compliance Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-800 bg-slate-950 text-white shadow-sm">
+    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 ring-1 ring-sky-400/40" aria-hidden="true">
+          <svg class="h-5 w-5 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-base font-semibold tracking-tight text-white sm:text-lg" translate="no">CaseLens</h1>
+            <span
+              class="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-2.5 py-0.5 text-xs font-semibold text-amber-300 ring-1 ring-inset ring-amber-400/40"
+              title="All sample and demo records are 100% synthetic non-PII compliance data"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-amber-300" aria-hidden="true"></span>
+              Synthetic Data
+            </span>
+            <span
+              id="gemini-status-pill"
+              class="inline-flex items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-300 ring-1 ring-inset ring-slate-700"
+            >
+              Checking Gemini Status…
+            </span>
+          </div>
+          <p class="truncate text-xs text-slate-400">
+            Evidence-First SQL Detection &amp; Grounded Gemini Investigation Copilot · Human-in-the-Loop
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          id="btn-load-sample-header"
+          class="inline-flex items-center gap-1.5 rounded-md bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 shadow-sm transition-colors hover:bg-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <svg class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clip-rule="evenodd" />
+          </svg>
+          <span id="btn-load-sample-header-label">Load Sample Data (641 Rows)</span>
+        </button>
+
+        <label
+          for="csv-file-input"
+          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:border-slate-500 hover:bg-slate-800 focus-within:ring-2 focus-within:ring-sky-400 focus-within:ring-offset-2 focus-within:ring-offset-slate-950"
+        >
+          <svg class="h-4 w-4 text-slate-400" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM6.293 6.707a1 1 0 010-1.414l3-3a1 1 0 011.414 0l3 3a1 1 0 01-1.414 1.414L11 5.414V13a1 1 0 11-2 0V5.414L7.707 6.707a1 1 0 01-1.414 0z" clip-rule="evenodd" />
+          </svg>
+          <span>Upload CSV…</span>
+          <input
+            id="csv-file-input"
+            name="csv_file"
+            type="file"
+            accept=".csv,text/csv"
+            autocomplete="off"
+            class="sr-only"
+          />
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="mx-auto max-w-7xl px-4 py-5 sm:px-6">
+    <!-- Inline Error Alert Banner -->
+    <div
+      id="global-error-banner"
+      role="alert"
+      class="mb-4 hidden rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+    >
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <p class="font-semibold" id="global-error-title">Unable to Process Request</p>
+          <p class="mt-0.5 text-xs text-rose-800" id="global-error-detail"></p>
+        </div>
+        <button
+          type="button"
+          id="btn-dismiss-error"
+          aria-label="Dismiss Error Banner"
+          class="rounded p-1 text-rose-700 transition-colors hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+
+    <!-- Empty / Onboarding Dropzone View -->
+    <section
+      id="onboarding-section"
+      aria-labelledby="onboarding-heading"
+      class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8"
+    >
+      <div class="mx-auto max-w-3xl text-center">
+        <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-300">
+          Synthetic Data Workspace · Zero Black-Box Risk Scores
+        </span>
+        <h2 id="onboarding-heading" class="mt-3 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl" style="text-wrap: balance;">
+          Deterministic SQL Profiling Meets Strictly Grounded AI Case Notes
+        </h2>
+        <p class="mt-2 text-sm text-slate-600">
+          Screen UPI &amp; NEFT batches with 4 transparent BigQuery-standard SQL rules, inspect the exact triggering rows, and draft an analyst-reviewed note grounded strictly on that single flag’s evidence.
+        </p>
+
+        <!-- Drag & Drop Area + 1-Click Sample CTA -->
+        <div
+          id="dropzone-box"
+          class="mt-6 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/80 p-6 transition-colors hover:border-sky-500"
+        >
+          <div class="flex flex-col items-center justify-center gap-3 sm:flex-row">
+            <button
+              type="button"
+              id="btn-load-sample-hero"
+              class="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <span>Load Sample Data (641 Rows)</span>
+            </button>
+            <span class="text-xs font-medium uppercase tracking-wider text-slate-400">or</span>
+            <label
+              for="csv-file-input-hero"
+              class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-100 focus-within:ring-2 focus-within:ring-sky-500 focus-within:ring-offset-2"
+            >
+              <span>Choose CSV File…</span>
+              <input
+                id="csv-file-input-hero"
+                name="csv_file_hero"
+                type="file"
+                accept=".csv,text/csv"
+                autocomplete="off"
+                class="sr-only"
+              />
+            </label>
+          </div>
+          <p class="mt-3 text-xs text-slate-500">
+            Drag &amp; drop a <code class="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px]" translate="no">.csv</code> file here · Required columns:
+            <code class="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px]" translate="no">txn_id, account_id, txn_ts, amount_inr, channel, counterparty_id</code>
+          </p>
+        </div>
+
+        <!-- 4 Rules Preview Grid -->
+        <div class="mt-6 grid grid-cols-1 gap-3 text-left sm:grid-cols-2 lg:grid-cols-4">
+          <div class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+            <p class="text-xs font-semibold text-slate-900">1. Velocity Spike</p>
+            <p class="mt-1 text-xs text-slate-600">10+ transactions by one account in a single calendar day.</p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+            <p class="text-xs font-semibold text-slate-900">2. Structuring-Like Band</p>
+            <p class="mt-1 text-xs text-slate-600">3+ sub-threshold transactions between ₹9,000 &amp; ₹9,999.</p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+            <p class="text-xs font-semibold text-slate-900">3. Large-Value Burst</p>
+            <p class="mt-1 text-xs text-slate-600">Single-day account volume ≥ ₹2,00,000 across UPI/NEFT.</p>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+            <p class="text-xs font-semibold text-slate-900">4. Round-Amount Fan-Out</p>
+            <p class="mt-1 text-xs text-slate-600">Multiples of ₹10,000 sent to 5+ distinct counterparties.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Active Compliance Triage Workspace (Hidden Until Dataset Loaded) -->
+    <section id="workspace-section" class="hidden space-y-4" aria-label="Compliance Triage Workspace">
+      <!-- Compact KPI & Synthetic Provenance Strip -->
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-xs font-medium text-slate-500">Rows Profiled</p>
+            <span class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">Synthetic</span>
+          </div>
+          <p id="kpi-rows" class="mt-1 text-xl font-bold text-slate-900 tabular-nums">0</p>
+          <p id="kpi-source" class="truncate text-[11px] text-slate-500" translate="no">—</p>
+        </div>
+
+        <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
+          <p class="text-xs font-medium text-slate-500">Batch Volume (INR)</p>
+          <p id="kpi-volume" class="mt-1 text-xl font-bold text-slate-900 tabular-nums">₹0</p>
+          <p id="kpi-daterange" class="truncate text-[11px] text-slate-500 tabular-nums">—</p>
+        </div>
+
+        <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
+          <p class="text-xs font-medium text-slate-500">SQL Rule Hits</p>
+          <p id="kpi-flags" class="mt-1 text-xl font-bold text-slate-900 tabular-nums">0</p>
+          <p class="text-[11px] text-slate-500">Across 4 BigQuery SQL Rules</p>
+        </div>
+
+        <div class="rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
+          <p class="text-xs font-medium text-slate-500">Human Review Progress</p>
+          <p id="kpi-reviewed" class="mt-1 text-xl font-bold text-slate-900 tabular-nums">0 / 0</p>
+          <p id="kpi-pending-note" class="text-[11px] text-amber-700 font-medium">Analyst Action Required</p>
+        </div>
+      </div>
+
+      <!-- Rule Filter Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-sm">
+        <div id="rule-filter-bar" role="tablist" aria-label="Filter Flags by Detection Rule" class="flex flex-wrap items-center gap-1.5">
+          <!-- Populated dynamically -->
+        </div>
+        <p class="text-xs text-slate-500">
+          Zero opaque scores · Every alert links directly to CSV rows &amp; SQL
+        </p>
+      </div>
+
+      <!-- Master-Detail Split Grid -->
+      <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        <!-- Left Column: Flag Cards + View SQL + Evidence Rows -->
+        <div class="space-y-3 lg:col-span-7" id="flags-list-container" aria-label="Detected Compliance Flags">
+          <!-- Rendered dynamically -->
+        </div>
+
+        <!-- Right Column: Sticky Investigation Copilot Drawer / Panel -->
+        <aside
+          id="investigation-panel"
+          aria-labelledby="copilot-heading"
+          class="rounded-xl border border-slate-200 bg-white shadow-sm lg:sticky lg:top-20 lg:col-span-5"
+        >
+          <div class="border-b border-slate-200 bg-slate-900 px-4 py-3 text-white rounded-t-xl">
+            <div class="flex items-center justify-between gap-2">
+              <h2 id="copilot-heading" class="text-sm font-semibold tracking-tight">
+                AI Investigation Copilot
+              </h2>
+              <span id="copilot-status-badge" class="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-300 ring-1 ring-inset ring-slate-700">
+                Select a Flag
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-slate-400">
+              Strictly grounded on single-flag evidence · Human-in-the-loop sign-off
+            </p>
+          </div>
+
+          <div id="copilot-body" class="panel-scroll max-h-[calc(100vh-11rem)] overflow-y-auto p-4">
+            <div class="py-10 text-center">
+              <p class="text-sm font-medium text-slate-700">Select Any Flag Card to Investigate</p>
+              <p class="mt-1 text-xs text-slate-500">
+                Tip for 2-minute demo: open <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-800" translate="no">ACC9002</code> (Structuring-Like Band) to generate a grounded Gemini draft.
+              </p>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- Subtle Polite Toast -->
+  <div
+    id="toast-pill"
+    aria-live="polite"
+    class="pointer-events-none fixed bottom-4 right-4 z-50 hidden rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg ring-1 ring-slate-700 transition-opacity"
+  ></div>
+
+  <script>
+    (() => {
+      const inrFormatter = new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        maximumFractionDigits: 0,
+      });
+      const intFormatter = new Intl.NumberFormat('en-IN');
+
+      const state = {
+        dataset: null,
+        flags: [],
+        activeRuleFilter: 'all',
+        selectedFlagId: null,
+        openSqlMap: {},
+        openEvidenceMap: {},
+        draftCache: {},       // flag_id -> draft payload
+        draftLoadingId: null,
+        draftErrorMap: {},    // flag_id -> error object
+        editModeMap: {},      // flag_id -> boolean
+        editedTextMap: {},    // flag_id -> string
+        dismissConfirmId: null,
+        decisions: {},        // flag_id -> decision record
+        geminiConfigured: false,
+      };
+
+      const RULE_FILTERS = [
+        { id: 'all', label: 'All Flags' },
+        { id: 'velocity_flag', label: 'Velocity' },
+        { id: 'structuring_flag', label: 'Structuring-Like' },
+        { id: 'large_value_burst_flag', label: 'Large-Value Burst' },
+        { id: 'round_amount_fanout_flag', label: 'Round Fan-Out' },
+      ];
+
+      // DOM Elements
+      const onboardingSection = document.getElementById('onboarding-section');
+      const workspaceSection = document.getElementById('workspace-section');
+      const flagsListContainer = document.getElementById('flags-list-container');
+      const copilotBody = document.getElementById('copilot-body');
+      const copilotStatusBadge = document.getElementById('copilot-status-badge');
+      const ruleFilterBar = document.getElementById('rule-filter-bar');
+      const geminiStatusPill = document.getElementById('gemini-status-pill');
+      const liveAnnouncer = document.getElementById('live-announcer');
+      const toastPill = document.getElementById('toast-pill');
+      const globalErrorBanner = document.getElementById('global-error-banner');
+      const globalErrorTitle = document.getElementById('global-error-title');
+      const globalErrorDetail = document.getElementById('global-error-detail');
+
+      let toastTimer = null;
+
+      function announce(msg) {
+        liveAnnouncer.textContent = '';
+        window.requestAnimationFrame(() => {
+          liveAnnouncer.textContent = msg;
+        });
+      }
+
+      function showToast(msg) {
+        announce(msg);
+        toastPill.textContent = msg;
+        toastPill.classList.remove('hidden');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastPill.classList.add('hidden');
+        }, 2800);
+      }
+
+      function showError(title, detail) {
+        globalErrorTitle.textContent = title;
+        globalErrorDetail.textContent = detail;
+        globalErrorBanner.classList.remove('hidden');
+        announce(`${title}: ${detail}`);
+      }
+
+      function clearError() {
+        globalErrorBanner.classList.add('hidden');
+      }
+
+      function escapeHtml(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function formatInr(amount) {
+        return inrFormatter.format(Number(amount || 0));
+      }
+
+      function formatTimestamp(isoStr) {
+        if (!isoStr) return '—';
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return escapeHtml(isoStr);
+        return new Intl.DateTimeFormat('en-IN', {
+          year: 'numeric',
+          month: 'short',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+          timeZone: 'UTC',
+        }).format(d) + ' UTC';
+      }
+
+      function syncUrlState() {
+        const params = new URLSearchParams(window.location.search);
+        if (state.activeRuleFilter && state.activeRuleFilter !== 'all') {
+          params.set('rule', state.activeRuleFilter);
+        } else {
+          params.delete('rule');
+        }
+        if (state.selectedFlagId) {
+          params.set('flag', state.selectedFlagId);
+        } else {
+          params.delete('flag');
+        }
+        const qs = params.toString();
+        const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+        window.history.replaceState(null, '', nextUrl);
+      }
+
+      function readUrlState() {
+        const params = new URLSearchParams(window.location.search);
+        const rule = params.get('rule');
+        if (rule && RULE_FILTERS.some(r => r.id === rule)) {
+          state.activeRuleFilter = rule;
+        }
+        const flag = params.get('flag');
+        if (flag) {
+          state.selectedFlagId = flag;
+        }
+      }
+
+      function updateGeminiPill(configured) {
+        state.geminiConfigured = Boolean(configured);
+        if (state.geminiConfigured) {
+          geminiStatusPill.className =
+            'inline-flex items-center gap-1.5 rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300 ring-1 ring-inset ring-emerald-400/40';
+          geminiStatusPill.innerHTML =
+            '<span class="h-1.5 w-1.5 rounded-full bg-emerald-300" aria-hidden="true"></span>Gemini Key Ready';
+        } else {
+          geminiStatusPill.className =
+            'inline-flex items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-300 ring-1 ring-inset ring-slate-600';
+          geminiStatusPill.innerHTML =
+            '<span class="h-1.5 w-1.5 rounded-full bg-slate-400" aria-hidden="true"></span>Gemini Key Not Set · SQL Active';
+        }
+      }
+
+      function getStatusBadgeHtml(flagId) {
+        const rec = state.decisions[flagId];
+        if (!rec) {
+          return '<span class="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-300">Pending Review</span>';
+        }
+        if (rec.decision === 'approved') {
+          return '<span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 ring-1 ring-inset ring-emerald-300">Approved</span>';
+        }
+        if (rec.decision === 'edited_approved') {
+          return '<span class="inline-flex items-center rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-800 ring-1 ring-inset ring-sky-300">Edited &amp; Approved</span>';
+        }
+        return '<span class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-300">Dismissed</span>';
+      }
+
+      function getRuleAccentClasses(ruleId) {
+        switch (ruleId) {
+          case 'velocity_flag':
+            return 'bg-indigo-50 text-indigo-800 ring-indigo-200';
+          case 'structuring_flag':
+            return 'bg-rose-50 text-rose-800 ring-rose-200';
+          case 'large_value_burst_flag':
+            return 'bg-amber-50 text-amber-900 ring-amber-200';
+          case 'round_amount_fanout_flag':
+            return 'bg-teal-50 text-teal-800 ring-teal-200';
+          default:
+            return 'bg-slate-100 text-slate-800 ring-slate-200';
+        }
+      }
+
+      function renderKpis() {
+        if (!state.dataset) return;
+        document.getElementById('kpi-rows').textContent = intFormatter.format(state.dataset.row_count);
+        document.getElementById('kpi-source').textContent = state.dataset.source_name;
+        document.getElementById('kpi-volume').textContent = formatInr(state.dataset.total_volume_inr);
+        document.getElementById('kpi-daterange').textContent = state.dataset.date_range;
+        document.getElementById('kpi-flags').textContent = intFormatter.format(state.flags.length);
+
+        const reviewedCount = Object.keys(state.decisions).length;
+        const totalFlags = state.flags.length;
+        document.getElementById('kpi-reviewed').textContent = `${reviewedCount} / ${totalFlags}`;
+        const pendingEl = document.getElementById('kpi-pending-note');
+        if (totalFlags > 0 && reviewedCount === totalFlags) {
+          pendingEl.textContent = 'All Flagged Cases Reviewed';
+          pendingEl.className = 'text-[11px] font-semibold text-emerald-700';
+        } else {
+          const rem = Math.max(0, totalFlags - reviewedCount);
+          pendingEl.textContent = `${rem} Pending Analyst Sign-Off`;
+          pendingEl.className = 'text-[11px] font-medium text-amber-700';
+        }
+      }
+
+      function renderFilterBar() {
+        ruleFilterBar.innerHTML = RULE_FILTERS.map(f => {
+          const count = f.id === 'all'
+            ? state.flags.length
+            : state.flags.filter(fl => fl.rule_id === f.id).length;
+          const active = state.activeRuleFilter === f.id;
+          const cls = active
+            ? 'bg-slate-900 text-white shadow-sm'
+            : 'bg-slate-100 text-slate-700 hover:bg-slate-200';
+          return `
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${active ? 'true' : 'false'}"
+              data-rule-filter="${f.id}"
+              class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${cls}"
+            >
+              <span>${escapeHtml(f.label)}</span>
+              <span class="rounded px-1.5 py-0.2 text-[11px] tabular-nums ${active ? 'bg-slate-700 text-slate-100' : 'bg-white text-slate-600'}">${count}</span>
+            </button>
+          `;
+        }).join('');
+      }
+
+      function renderFlagsList() {
+        const filtered = state.activeRuleFilter === 'all'
+          ? state.flags
+          : state.flags.filter(f => f.rule_id === state.activeRuleFilter);
+
+        if (filtered.length === 0) {
+          flagsListContainer.innerHTML = `
+            <div class="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+              <p class="text-sm font-semibold text-slate-800">No Flags Triggered for This Filter</p>
+              <p class="mt-1 text-xs text-slate-500">Switch to “All Flags” or upload another transaction batch.</p>
+            </div>
+          `;
+          return;
+        }
+
+        flagsListContainer.innerHTML = filtered.map(flag => {
+          const isSelected = state.selectedFlagId === flag.flag_id;
+          const sqlOpen = Boolean(state.openSqlMap[flag.flag_id]);
+          const evOpen = Boolean(state.openEvidenceMap[flag.flag_id]);
+          const ringCls = isSelected
+            ? 'border-sky-500 ring-2 ring-sky-500/30'
+            : 'border-slate-200 hover:border-slate-300';
+
+          const evidenceRowsHtml = flag.evidence_rows.map(r => `
+            <tr class="border-t border-slate-100 hover:bg-slate-50/80">
+              <td class="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-slate-700" translate="no">${escapeHtml(r.txn_id)}</td>
+              <td class="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] font-semibold text-slate-900" translate="no">${escapeHtml(r.account_id)}</td>
+              <td class="whitespace-nowrap px-2.5 py-1.5 text-[11px] text-slate-600 tabular-nums">${formatTimestamp(r.txn_ts)}</td>
+              <td class="whitespace-nowrap px-2.5 py-1.5 text-right text-[11px] font-semibold text-slate-900 tabular-nums">${formatInr(r.amount_inr)}</td>
+              <td class="whitespace-nowrap px-2.5 py-1.5 text-[11px] text-slate-700" translate="no">${escapeHtml(r.channel)}</td>
+              <td class="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-slate-700" translate="no">${escapeHtml(r.counterparty_id)}</td>
+            </tr>
+          `).join('');
+
+          return `
+            <article
+              class="rounded-xl border bg-white p-4 shadow-sm transition-colors ${ringCls}"
+              data-flag-card="${escapeHtml(flag.flag_id)}"
+            >
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div class="space-y-1 min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ring-1 ring-inset ${getRuleAccentClasses(flag.rule_id)}">
+                      ${escapeHtml(flag.rule_name)}
+                    </span>
+                    <span class="font-mono text-sm font-bold text-slate-900" translate="no">${escapeHtml(flag.account_id)}</span>
+                    <span class="text-xs text-slate-400" aria-hidden="true">·</span>
+                    <span class="text-xs text-slate-500 tabular-nums">${escapeHtml(flag.window_label)}</span>
+                  </div>
+                  <p class="text-xs text-slate-600">${escapeHtml(flag.rule_condition)}</p>
+                </div>
+                <div class="shrink-0">
+                  ${getStatusBadgeHtml(flag.flag_id)}
+                </div>
+              </div>
+
+              <!-- Key Evidence Metric Box -->
+              <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 border border-slate-200/80">
+                <div>
+                  <p class="text-[11px] font-medium uppercase tracking-wide text-slate-500">Triggered Evidence Summary</p>
+                  <p class="text-sm font-bold text-slate-900 tabular-nums">${escapeHtml(flag.summary_metric)}</p>
+                </div>
+                <div class="text-right text-xs text-slate-600 tabular-nums">
+                  <span class="font-semibold text-slate-900">${flag.evidence_count}</span> rows ·
+                  <span class="font-semibold text-slate-900">${flag.distinct_counterparties}</span> counterparties
+                </div>
+              </div>
+
+              <!-- Card Action Controls -->
+              <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-action="toggle-sql"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    aria-expanded="${sqlOpen ? 'true' : 'false'}"
+                    class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                  >
+                    <span>${sqlOpen ? 'Hide SQL' : 'View SQL'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-action="toggle-evidence"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    aria-expanded="${evOpen ? 'true' : 'false'}"
+                    class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 tabular-nums"
+                  >
+                    <span>${evOpen ? `Hide Evidence (${flag.evidence_count})` : `Evidence Rows (${flag.evidence_count})`}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  data-action="investigate-flag"
+                  data-flag-id="${escapeHtml(flag.flag_id)}"
+                  class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1 ${
+                    isSelected
+                      ? 'bg-sky-600 text-white hover:bg-sky-500'
+                      : 'bg-slate-900 text-white hover:bg-slate-800'
+                  }"
+                >
+                  <span>${state.draftCache[flag.flag_id] ? 'Open Case Note' : 'Draft Gemini Note'}</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+
+              <!-- Expandable BigQuery Standard SQL View -->
+              ${sqlOpen ? `
+                <div class="mt-3 rounded-lg border border-slate-800 bg-slate-950 p-3 text-slate-100">
+                  <div class="mb-1.5 flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-semibold uppercase tracking-wider text-sky-300">BigQuery Standard SQL</span>
+                    <button
+                      type="button"
+                      data-action="copy-sql"
+                      data-flag-id="${escapeHtml(flag.flag_id)}"
+                      class="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-200 transition-colors hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      Copy SQL
+                    </button>
+                  </div>
+                  <pre class="overflow-x-auto font-mono text-xs leading-relaxed text-slate-200" translate="no"><code>${escapeHtml(flag.bigquery_sql)}</code></pre>
+                </div>
+              ` : ''}
+
+              <!-- Expandable Exact Triggering CSV Rows Table -->
+              ${evOpen ? `
+                <div class="mt-3 overflow-hidden rounded-lg border border-slate-200">
+                  <div class="flex items-center justify-between bg-slate-100 px-3 py-1.5">
+                    <span class="text-[11px] font-semibold text-slate-700">
+                      Exact Triggering CSV Rows (${flag.evidence_count} of ${intFormatter.format(state.dataset.row_count)} dataset rows)
+                    </span>
+                    <span class="text-[11px] font-medium text-slate-500 tabular-nums">Sum: ${formatInr(flag.total_amount_inr)}</span>
+                  </div>
+                  <div class="max-h-64 overflow-auto panel-scroll">
+                    <table class="min-w-full divide-y divide-slate-200 text-left">
+                      <thead class="sticky top-0 bg-slate-50">
+                        <tr>
+                          <th scope="col" class="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">Txn ID</th>
+                          <th scope="col" class="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">Account</th>
+                          <th scope="col" class="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">Timestamp</th>
+                          <th scope="col" class="px-2.5 py-1.5 text-right text-[11px] font-semibold text-slate-600">Amount (INR)</th>
+                          <th scope="col" class="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">Channel</th>
+                          <th scope="col" class="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">Counterparty</th>
+                        </tr>
+                      </thead>
+                      <tbody class="bg-white">
+                        ${evidenceRowsHtml}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ` : ''}
+            </article>
+          `;
+        }).join('');
+      }
+
+      function formatDraftMarkdownToHtml(markdown) {
+        // Safely escape HTML first, then highlight fenced ```sql blocks and section headers
+        const parts = String(markdown || '').split(/```(?:sql)?\s*([\s\S]*?)```/gi);
+        let html = '';
+        for (let i = 0; i < parts.length; i++) {
+          if (i % 2 === 1) {
+            const sqlCode = parts[i].trim();
+            html += `
+              <div class="my-3 rounded-lg border border-slate-800 bg-slate-950 p-3 text-slate-100">
+                <div class="mb-1.5 flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-semibold uppercase tracking-wider text-sky-300">Next BigQuery SQL Check</span>
+                  <button
+                    type="button"
+                    data-action="copy-draft-sql"
+                    data-sql="${escapeHtml(sqlCode)}"
+                    class="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-200 transition-colors hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  >
+                    Copy Query
+                  </button>
+                </div>
+                <pre class="overflow-x-auto font-mono text-xs leading-relaxed text-slate-200" translate="no"><code>${escapeHtml(sqlCode)}</code></pre>
+              </div>
+            `;
+          } else {
+            const chunk = parts[i].trim();
+            if (!chunk) continue;
+            const lines = chunk.split('\n').map(line => {
+              const trimmed = line.trim();
+              if (!trimmed) return '<div class="h-2"></div>';
+              if (/^analyst decision required/i.test(trimmed)) {
+                return `<div class="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">${escapeHtml(trimmed)}</div>`;
+              }
+              if (/^(\d+\)|#+\s)/.test(trimmed) && trimmed.length < 75) {
+                return `<h3 class="mt-2.5 text-xs font-bold uppercase tracking-wide text-slate-900">${escapeHtml(trimmed.replace(/^#+\s*/, ''))}</h3>`;
+              }
+              return `<p class="text-xs leading-relaxed text-slate-700 break-words">${escapeHtml(line)}</p>`;
+            });
+            html += lines.join('');
+          }
+        }
+        return html;
+      }
+
+      function renderCopilotPanel() {
+        const flag = state.flags.find(f => f.flag_id === state.selectedFlagId);
+        if (!flag) {
+          copilotStatusBadge.textContent = 'Select a Flag';
+          copilotStatusBadge.className = 'rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-300 ring-1 ring-inset ring-slate-700';
+          return;
+        }
+
+        const decision = state.decisions[flag.flag_id];
+        if (!decision) {
+          copilotStatusBadge.textContent = 'Pending Review';
+          copilotStatusBadge.className = 'rounded-full bg-amber-400/20 px-2.5 py-0.5 text-xs font-semibold text-amber-200 ring-1 ring-inset ring-amber-400/40';
+        } else if (decision.decision === 'approved') {
+          copilotStatusBadge.textContent = 'Approved';
+          copilotStatusBadge.className = 'rounded-full bg-emerald-400/20 px-2.5 py-0.5 text-xs font-semibold text-emerald-200 ring-1 ring-inset ring-emerald-400/40';
+        } else if (decision.decision === 'edited_approved') {
+          copilotStatusBadge.textContent = 'Edited & Approved';
+          copilotStatusBadge.className = 'rounded-full bg-sky-400/20 px-2.5 py-0.5 text-xs font-semibold text-sky-200 ring-1 ring-inset ring-sky-400/40';
+        } else {
+          copilotStatusBadge.textContent = 'Dismissed';
+          copilotStatusBadge.className = 'rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-semibold text-slate-200 ring-1 ring-inset ring-slate-500';
+        }
+
+        const excludedCount = Math.max(0, (state.dataset?.row_count || 0) - flag.evidence_count);
+        const isLoading = state.draftLoadingId === flag.flag_id;
+        const draftObj = state.draftCache[flag.flag_id];
+        const draftErr = state.draftErrorMap[flag.flag_id];
+        const isEditing = Boolean(state.editModeMap[flag.flag_id]);
+        const isConfirmingDismiss = state.dismissConfirmId === flag.flag_id;
+
+        const currentNoteText = decision?.final_note
+          || state.editedTextMap[flag.flag_id]
+          || draftObj?.draft_markdown
+          || '';
+
+        let contentHtml = `
+          <!-- Case Header & Grounding Proof -->
+          <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-sm font-bold text-slate-900" translate="no">${escapeHtml(flag.account_id)}</span>
+              <span class="text-xs font-semibold text-slate-700">${escapeHtml(flag.rule_name)}</span>
+            </div>
+            <p class="mt-1 text-xs font-medium text-slate-800 tabular-nums">${escapeHtml(flag.summary_metric)}</p>
+            <div class="mt-2 rounded border border-sky-200 bg-sky-50/80 px-2.5 py-1.5 text-[11px] text-sky-950 tabular-nums">
+              <strong>Strict Grounding Lock:</strong> Sends <strong>only ${flag.evidence_count}</strong> evidence rows (${formatInr(flag.total_amount_inr)}) to Gemini — <strong>${intFormatter.format(excludedCount)}</strong> unrelated CSV rows stay isolated.
+            </div>
+          </div>
+        `;
+
+        if (isLoading) {
+          contentHtml += `
+            <div class="mt-4 rounded-lg border border-slate-200 bg-white p-6 text-center">
+              <div class="mx-auto h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-sky-600" aria-hidden="true"></div>
+              <p class="mt-3 text-xs font-semibold text-slate-800">Drafting Grounded Investigation Note…</p>
+              <p class="mt-1 text-[11px] text-slate-500 tabular-nums">Analyzing ${flag.evidence_count} evidence rows for ${escapeHtml(flag.account_id)}…</p>
+            </div>
+          `;
+        } else if (draftErr) {
+          contentHtml += `
+            <div role="alert" class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+              <p class="font-bold">${escapeHtml(draftErr.title)}</p>
+              <p class="mt-1 text-amber-900 leading-relaxed">${escapeHtml(draftErr.detail)}</p>
+              ${draftErr.remediation ? `<p class="mt-2 rounded bg-white/80 p-2 font-mono text-[11px] text-slate-800">${escapeHtml(draftErr.remediation)}</p>` : ''}
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-action="generate-draft"
+                  data-flag-id="${escapeHtml(flag.flag_id)}"
+                  class="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                >
+                  Retry Gemini Draft
+                </button>
+              </div>
+            </div>
+          `;
+        } else if (!draftObj && !decision) {
+          contentHtml += `
+            <div class="mt-4 rounded-lg border border-dashed border-slate-300 p-5 text-center">
+              <p class="text-xs font-semibold text-slate-800">Ready to Draft Grounded Investigation Note</p>
+              <p class="mt-1 text-[11px] text-slate-500">
+                Produces a 5-line case summary, 2-line non-legal risk context, 5-point checklist, &amp; next BigQuery SQL check.
+              </p>
+              <button
+                type="button"
+                data-action="generate-draft"
+                data-flag-id="${escapeHtml(flag.flag_id)}"
+                class="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-sky-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-1"
+              >
+                <span>Generate Gemini Draft</span>
+              </button>
+            </div>
+          `;
+        } else {
+          // Render Draft or Edited Note
+          if (draftObj?.grounding_audit) {
+            contentHtml += `
+              <div class="mt-3 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                <span>Model: <code class="font-mono text-slate-700" translate="no">${escapeHtml(draftObj.grounding_audit.model_used)}</code></span>
+                <span>Grounded on ${draftObj.grounding_audit.evidence_rows_sent} rows</span>
+              </div>
+            `;
+          }
+
+          if (isEditing) {
+            contentHtml += `
+              <div class="mt-2 space-y-2">
+                <label for="analyst-edit-textarea" class="block text-xs font-semibold text-slate-800">
+                  Edit Investigation Note Before Sign-Off
+                </label>
+                <textarea
+                  id="analyst-edit-textarea"
+                  name="analyst_edited_note"
+                  rows="13"
+                  autocomplete="off"
+                  class="w-full rounded-lg border border-slate-300 bg-white p-3 font-mono text-xs leading-relaxed text-slate-900 shadow-inner focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                >${escapeHtml(currentNoteText)}</textarea>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-action="save-edited-approve"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    class="rounded-md bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-sky-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                  >
+                    Save &amp; Approve Edited Note
+                  </button>
+                  <button
+                    type="button"
+                    data-action="cancel-edit"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    class="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  >
+                    Cancel Edit
+                  </button>
+                </div>
+              </div>
+            `;
+          } else {
+            contentHtml += `
+              <div class="mt-2 rounded-lg border border-slate-200 bg-white p-3.5 space-y-1">
+                ${formatDraftMarkdownToHtml(currentNoteText)}
+              </div>
+            `;
+          }
+
+          // Decision Audit Banner if already decided
+          if (decision) {
+            contentHtml += `
+              <div class="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-slate-900">Recorded Decision: ${escapeHtml(decision.status_label)}</span>
+                  <span class="text-[11px] text-slate-500 tabular-nums">${formatTimestamp(decision.decided_at_utc)}</span>
+                </div>
+                ${decision.analyst_comment ? `<p class="mt-1 text-slate-600">Reason: ${escapeHtml(decision.analyst_comment)}</p>` : ''}
+              </div>
+            `;
+          }
+
+          // Inline Confirmation Step for Dismiss (Destructive/Close Action Guardrail)
+          if (isConfirmingDismiss) {
+            contentHtml += `
+              <div class="mt-3 rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-2">
+                <label for="dismiss-reason-input" class="block text-xs font-semibold text-slate-800">
+                  Confirm Dismissal Rationale (Optional)
+                </label>
+                <input
+                  id="dismiss-reason-input"
+                  name="dismiss_reason"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="e.g., Verified payroll payout schedule…"
+                  class="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-600"
+                />
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-action="confirm-dismiss"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    class="rounded-md bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-700"
+                  >
+                    Confirm Dismiss Flag
+                  </button>
+                  <button
+                    type="button"
+                    data-action="cancel-dismiss"
+                    class="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            `;
+          } else if (!isEditing) {
+            // Human-in-the-Loop Action Buttons
+            contentHtml += `
+              <div class="mt-4 border-t border-slate-200 pt-3">
+                <p class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Human-in-the-Loop Analyst Decision (Nothing Auto-Filed)
+                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-action="approve-note"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    class="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1"
+                  >
+                    <span>Approve</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-action="start-edit"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                  >
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-action="prompt-dismiss"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    class="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  >
+                    <span>Dismiss</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-action="generate-draft"
+                    data-flag-id="${escapeHtml(flag.flag_id)}"
+                    class="ml-auto text-[11px] font-semibold text-sky-700 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 rounded px-1"
+                  >
+                    Regenerate
+                  </button>
+                </div>
+              </div>
+            `;
+          }
+        }
+
+        copilotBody.innerHTML = contentHtml;
+      }
+
+      function renderAll() {
+        if (!state.dataset) {
+          onboardingSection.classList.remove('hidden');
+          workspaceSection.classList.add('hidden');
+          return;
+        }
+        onboardingSection.classList.add('hidden');
+        workspaceSection.classList.remove('hidden');
+        renderKpis();
+        renderFilterBar();
+        renderFlagsList();
+        renderCopilotPanel();
+        syncUrlState();
+      }
+
+      async function applyAnalysisPayload(data) {
+        clearError();
+        state.dataset = data.dataset;
+        state.flags = data.flags || [];
+        state.decisions = data.decisions || {};
+        state.draftCache = {};
+        state.draftErrorMap = {};
+        state.editModeMap = {};
+        state.editedTextMap = {};
+        state.dismissConfirmId = null;
+        updateGeminiPill(data.gemini_configured);
+
+        // Preserve URL-selected flag if valid; otherwise highlight ACC9002 structuring flag if present (ideal for 2-minute demo!)
+        const urlMatch = state.flags.find(f => f.flag_id === state.selectedFlagId);
+        const demoDefault = state.flags.find(f => f.flag_id === 'structuring_flag__ACC9002') || state.flags[0] || null;
+        const chosen = urlMatch || demoDefault;
+        state.selectedFlagId = chosen ? chosen.flag_id : null;
+        state.openEvidenceMap = chosen ? { [chosen.flag_id]: true } : {};
+
+        renderAll();
+        showToast(`Profiled ${intFormatter.format(state.dataset.row_count)} synthetic rows · ${state.flags.length} flags detected.`);
+      }
+
+      async function loadSampleDataset() {
+        const headerBtn = document.getElementById('btn-load-sample-header');
+        const heroBtn = document.getElementById('btn-load-sample-hero');
+        const headerLabel = document.getElementById('btn-load-sample-header-label');
+        headerBtn.disabled = true;
+        if (heroBtn) heroBtn.disabled = true;
+        headerLabel.textContent = 'Loading Sample…';
+
+        try {
+          const resp = await fetch('/api/analyze/sample', { method: 'POST' });
+          const data = await resp.json();
+          if (!resp.ok) {
+            throw new Error(data.detail || 'Failed to load sample transactions.');
+          }
+          await applyAnalysisPayload(data);
+        } catch (err) {
+          showError('Could Not Load Sample Dataset', err.message || String(err));
+        } finally {
+          headerBtn.disabled = false;
+          if (heroBtn) heroBtn.disabled = false;
+          headerLabel.textContent = 'Load Sample Data (641 Rows)';
+        }
+      }
+
+      async function uploadCsvFile(file) {
+        if (!file) return;
+        clearError();
+        showToast(`Uploading ${file.name}…`);
+        const formData = new FormData();
+        formData.append('file', file);
+
+        try {
+          const resp = await fetch('/api/analyze/upload', {
+            method: 'POST',
+            body: formData,
+          });
+          const data = await resp.json();
+          if (!resp.ok) {
+            throw new Error(data.detail || 'CSV validation failed.');
+          }
+          await applyAnalysisPayload(data);
+        } catch (err) {
+          showError('CSV Upload Rejected', err.message || String(err));
+        }
+      }
+
+      async function generateDraftForFlag(flagId) {
+        const flag = state.flags.find(f => f.flag_id === flagId);
+        if (!flag) return;
+
+        state.selectedFlagId = flagId;
+        state.draftLoadingId = flagId;
+        delete state.draftErrorMap[flagId];
+        state.editModeMap[flagId] = false;
+        state.dismissConfirmId = null;
+        renderAll();
+
+        try {
+          // Strict Grounding: Send ONLY this single flag's metadata + evidence_rows
+          const resp = await fetch('/api/draft', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              flag_id: flag.flag_id,
+              rule_name: flag.rule_name,
+              rule_condition: flag.rule_condition,
+              account_id: flag.account_id,
+              summary_metric: flag.summary_metric,
+              evidence_rows: flag.evidence_rows,
+            }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) {
+            state.draftErrorMap[flagId] = {
+              title: data.error_code === 'GEMINI_API_KEY_MISSING'
+                ? 'Gemini API Key Not Configured Yet'
+                : 'Gemini Draft Request Failed',
+              detail: data.detail || 'Unable to generate investigation draft.',
+              remediation: data.remediation || '',
+            };
+            announce(state.draftErrorMap[flagId].title);
+          } else {
+            state.draftCache[flagId] = data;
+            state.editedTextMap[flagId] = data.draft_markdown;
+            showToast(`Grounded Gemini draft ready for ${flag.account_id}.`);
+          }
+        } catch (err) {
+          state.draftErrorMap[flagId] = {
+            title: 'Network Error Contacting Draft Endpoint',
+            detail: err.message || String(err),
+            remediation: 'Verify that the CaseLens server is running and reachable.',
+          };
+        } finally {
+          state.draftLoadingId = null;
+          renderAll();
+        }
+      }
+
+      async function submitDecision(flagId, decisionType, finalNote, analystComment = '') {
+        const flag = state.flags.find(f => f.flag_id === flagId);
+        if (!flag) return;
+
+        try {
+          const resp = await fetch('/api/decision', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              flag_id: flag.flag_id,
+              account_id: flag.account_id,
+              decision: decisionType,
+              final_note: finalNote || '',
+              analyst_comment: analystComment || '',
+            }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) {
+            throw new Error(data.detail || 'Could not record analyst decision.');
+          }
+          state.decisions[flagId] = data.record;
+          state.editModeMap[flagId] = false;
+          state.dismissConfirmId = null;
+          renderAll();
+          showToast(`${flag.account_id} marked as ${data.record.status_label}.`);
+        } catch (err) {
+          showError('Decision Save Failed', err.message || String(err));
+        }
+      }
+
+      async function copyText(text, label) {
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast(`${label} copied to clipboard.`);
+        } catch {
+          showToast('Copy failed — select and copy manually.');
+        }
+      }
+
+      // Event Delegation
+      document.getElementById('btn-load-sample-header').addEventListener('click', loadSampleDataset);
+      document.getElementById('btn-load-sample-hero').addEventListener('click', loadSampleDataset);
+      document.getElementById('btn-dismiss-error').addEventListener('click', clearError);
+
+      document.getElementById('csv-file-input').addEventListener('change', e => {
+        const file = e.target.files?.[0];
+        if (file) uploadCsvFile(file);
+        e.target.value = '';
+      });
+      document.getElementById('csv-file-input-hero').addEventListener('change', e => {
+        const file = e.target.files?.[0];
+        if (file) uploadCsvFile(file);
+        e.target.value = '';
+      });
+
+      // Drag and drop on dropzone
+      const dropzone = document.getElementById('dropzone-box');
+      ['dragenter', 'dragover'].forEach(evtName => {
+        dropzone.addEventListener(evtName, e => {
+          e.preventDefault();
+          dropzone.classList.add('border-sky-500', 'bg-sky-50/50');
+        });
+      });
+      ['dragleave', 'drop'].forEach(evtName => {
+        dropzone.addEventListener(evtName, e => {
+          e.preventDefault();
+          dropzone.classList.remove('border-sky-500', 'bg-sky-50/50');
+        });
+      });
+      dropzone.addEventListener('drop', e => {
+        const file = e.dataTransfer?.files?.[0];
+        if (file) uploadCsvFile(file);
+      });
+
+      ruleFilterBar.addEventListener('click', e => {
+        const btn = e.target.closest('[data-rule-filter]');
+        if (!btn) return;
+        state.activeRuleFilter = btn.getAttribute('data-rule-filter');
+        renderAll();
+      });
+
+      flagsListContainer.addEventListener('click', e => {
+        const btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        const action = btn.getAttribute('data-action');
+        const flagId = btn.getAttribute('data-flag-id');
+        const flag = state.flags.find(f => f.flag_id === flagId);
+        if (!flag) return;
+
+        if (action === 'toggle-sql') {
+          state.openSqlMap[flagId] = !state.openSqlMap[flagId];
+          renderFlagsList();
+        } else if (action === 'toggle-evidence') {
+          state.openEvidenceMap[flagId] = !state.openEvidenceMap[flagId];
+          renderFlagsList();
+        } else if (action === 'copy-sql') {
+          copyText(flag.bigquery_sql, `${flag.rule_name} BigQuery SQL`);
+        } else if (action === 'investigate-flag') {
+          state.selectedFlagId = flagId;
+          state.openEvidenceMap[flagId] = true;
+          renderAll();
+          if (!state.draftCache[flagId] && state.draftLoadingId !== flagId) {
+            generateDraftForFlag(flagId);
+          }
+        }
+      });
+
+      copilotBody.addEventListener('click', e => {
+        const btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        const action = btn.getAttribute('data-action');
+        const flagId = btn.getAttribute('data-flag-id') || state.selectedFlagId;
+
+        if (action === 'generate-draft') {
+          generateDraftForFlag(flagId);
+        } else if (action === 'copy-draft-sql') {
+          copyText(btn.getAttribute('data-sql') || '', 'Follow-up BigQuery SQL');
+        } else if (action === 'approve-note') {
+          const note = state.editedTextMap[flagId] || state.draftCache[flagId]?.draft_markdown || '';
+          submitDecision(flagId, 'approved', note);
+        } else if (action === 'start-edit') {
+          state.editModeMap[flagId] = true;
+          state.dismissConfirmId = null;
+          renderCopilotPanel();
+        } else if (action === 'cancel-edit') {
+          state.editModeMap[flagId] = false;
+          renderCopilotPanel();
+        } else if (action === 'save-edited-approve') {
+          const textarea = document.getElementById('analyst-edit-textarea');
+          const updated = textarea ? textarea.value.trim() : '';
+          state.editedTextMap[flagId] = updated;
+          submitDecision(flagId, 'edited_approved', updated);
+        } else if (action === 'prompt-dismiss') {
+          state.dismissConfirmId = flagId;
+          renderCopilotPanel();
+        } else if (action === 'cancel-dismiss') {
+          state.dismissConfirmId = null;
+          renderCopilotPanel();
+        } else if (action === 'confirm-dismiss') {
+          const reasonInput = document.getElementById('dismiss-reason-input');
+          const comment = reasonInput ? reasonInput.value.trim() : '';
+          const note = state.editedTextMap[flagId] || state.draftCache[flagId]?.draft_markdown || '';
+          submitDecision(flagId, 'dismissed', note, comment);
+        }
+      });
+
+      // Boot: Check health & Gemini boolean readiness
+      readUrlState();
+      fetch('/healthz')
+        .then(r => r.json())
+        .then(info => updateGeminiPill(info.gemini_configured))
+        .catch(() => updateGeminiPill(false));
+    })();
+  </script>
+</body>
+</html>

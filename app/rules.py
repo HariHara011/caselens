@@ -1,0 +1,406 @@
+"""Deterministic SQL profiling rule engine for CaseLens.
+
+Executes the 4 fixed AML/compliance detection rules against uploaded CSV rows
+using an in-memory DuckDB SQL relation, while pairing every flag with its
+exact BigQuery Standard SQL query and the exact triggering CSV rows.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from typing import Any
+
+import duckdb
+
+REQUIRED_COLUMNS: tuple[str, ...] = (
+    "txn_id",
+    "account_id",
+    "txn_ts",
+    "amount_inr",
+    "channel",
+    "counterparty_id",
+)
+
+BIGQUERY_SQL: dict[str, str] = {
+    "velocity_flag": """-- Rule 1: High-Frequency Daily Velocity (10+ txns / account / calendar day)
+SELECT
+  account_id,
+  DATE(TIMESTAMP(txn_ts)) AS txn_date,
+  COUNT(*) AS txn_count,
+  SUM(amount_inr) AS daily_total_inr
+FROM `project_id.compliance.transactions`
+GROUP BY account_id, txn_date
+HAVING COUNT(*) >= 10
+ORDER BY txn_count DESC, daily_total_inr DESC;""",
+    "structuring_flag": """-- Rule 2: Structuring-Like Sub-Threshold Band (3+ txns between ₹9,000 and ₹9,999)
+SELECT
+  account_id,
+  COUNT(*) AS structuring_txn_count,
+  SUM(amount_inr) AS structuring_total_inr,
+  MIN(amount_inr) AS min_amount_inr,
+  MAX(amount_inr) AS max_amount_inr
+FROM `project_id.compliance.transactions`
+WHERE amount_inr BETWEEN 9000 AND 9999
+GROUP BY account_id
+HAVING COUNT(*) >= 3
+ORDER BY structuring_txn_count DESC, structuring_total_inr DESC;""",
+    "large_value_burst_flag": """-- Rule 3: Single-Day Large-Value Burst (Account-day sum >= ₹2,00,000)
+SELECT
+  account_id,
+  DATE(TIMESTAMP(txn_ts)) AS txn_date,
+  COUNT(*) AS txn_count,
+  SUM(amount_inr) AS daily_total_inr
+FROM `project_id.compliance.transactions`
+GROUP BY account_id, txn_date
+HAVING SUM(amount_inr) >= 200000
+ORDER BY daily_total_inr DESC;""",
+    "round_amount_fanout_flag": """-- Rule 4: Round-Amount Counterparty Fan-Out (MOD 10,000 = 0 to 5+ counterparties)
+SELECT
+  account_id,
+  COUNT(*) AS round_txn_count,
+  COUNT(DISTINCT counterparty_id) AS distinct_counterparties,
+  SUM(amount_inr) AS round_total_inr
+FROM `project_id.compliance.transactions`
+WHERE MOD(CAST(amount_inr AS INT64), 10000) = 0
+  AND amount_inr > 0
+GROUP BY account_id
+HAVING COUNT(DISTINCT counterparty_id) >= 5
+ORDER BY distinct_counterparties DESC, round_total_inr DESC;""",
+}
+
+
+class CSVValidationError(ValueError):
+    """Raised when an uploaded CSV fails schema or data validation."""
+
+
+def format_inr(amount: float | int) -> str:
+    """Format a number using the Indian numbering system (e.g., ₹2,71,000)."""
+    rounded = int(round(float(amount)))
+    sign = "-" if rounded < 0 else ""
+    digits = str(abs(rounded))
+    if len(digits) <= 3:
+        return f"{sign}₹{digits}"
+    last3 = digits[-3:]
+    rest = digits[:-3]
+    groups: list[str] = []
+    while len(rest) > 2:
+        groups.append(rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.append(rest)
+    groups.reverse()
+    return f"{sign}₹{','.join(groups)},{last3}"
+
+
+def parse_and_validate_csv(csv_text: str) -> list[dict[str, Any]]:
+    """Parse CSV content and enforce the locked CaseLens 6-column schema."""
+    cleaned = csv_text.lstrip("\ufeff").strip()
+    if not cleaned:
+        raise CSVValidationError("The uploaded CSV file is empty. Include header and transaction rows.")
+
+    reader = csv.DictReader(io.StringIO(cleaned))
+    if not reader.fieldnames:
+        raise CSVValidationError("Missing CSV header row.")
+
+    normalized_headers = [h.strip() for h in reader.fieldnames if h is not None]
+    missing = [col for col in REQUIRED_COLUMNS if col not in normalized_headers]
+    if missing:
+        raise CSVValidationError(
+            f"Missing required column(s): {', '.join(missing)}. "
+            f"Expected exact schema: {', '.join(REQUIRED_COLUMNS)}."
+        )
+
+    rows: list[dict[str, Any]] = []
+    for line_idx, raw_row in enumerate(reader, start=2):
+        row = {k.strip(): (v.strip() if isinstance(v, str) else "") for k, v in raw_row.items() if k}
+        if not any(row.values()):
+            continue
+
+        for col in REQUIRED_COLUMNS:
+            if not row.get(col):
+                raise CSVValidationError(f"Row {line_idx}: missing value for '{col}'.")
+
+        try:
+            amt_float = float(row["amount_inr"])
+        except ValueError as exc:
+            raise CSVValidationError(
+                f"Row {line_idx}: invalid numeric amount_inr '{row['amount_inr']}'."
+            ) from exc
+
+        if amt_float < 0:
+            raise CSVValidationError(f"Row {line_idx}: amount_inr cannot be negative.")
+
+        amt_val: int | float = int(amt_float) if amt_float.is_integer() else round(amt_float, 2)
+        if len(row["txn_ts"]) < 10:
+            raise CSVValidationError(
+                f"Row {line_idx}: invalid ISO timestamp '{row['txn_ts']}' (expected YYYY-MM-DD...)."
+            )
+
+        rows.append(
+            {
+                "txn_id": row["txn_id"],
+                "account_id": row["account_id"],
+                "txn_ts": row["txn_ts"],
+                "amount_inr": amt_val,
+                "channel": row["channel"].upper(),
+                "counterparty_id": row["counterparty_id"],
+            }
+        )
+
+    if not rows:
+        raise CSVValidationError("CSV header is valid, but zero transaction rows were found.")
+
+    return rows
+
+
+def _rows_to_dicts(cursor: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+    cols = [desc[0] for desc in cursor.description]
+    result: list[dict[str, Any]] = []
+    for record in cursor.fetchall():
+        item = dict(zip(cols, record))
+        amt = item.get("amount_inr")
+        if isinstance(amt, float) and amt.is_integer():
+            item["amount_inr"] = int(amt)
+        result.append(item)
+    return result
+
+
+def run_all_rules(rows: list[dict[str, Any]], source_name: str = "sample_transactions.csv") -> dict[str, Any]:
+    """Run all 4 fixed SQL detection rules in DuckDB and attach exact evidence rows."""
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TABLE transactions (
+                txn_id VARCHAR,
+                account_id VARCHAR,
+                txn_ts VARCHAR,
+                txn_date VARCHAR,
+                amount_inr DOUBLE,
+                channel VARCHAR,
+                counterparty_id VARCHAR
+            )
+            """
+        )
+        con.executemany(
+            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    r["txn_id"],
+                    r["account_id"],
+                    r["txn_ts"],
+                    r["txn_ts"][:10],
+                    float(r["amount_inr"]),
+                    r["channel"],
+                    r["counterparty_id"],
+                )
+                for r in rows
+            ],
+        )
+
+        flags: list[dict[str, Any]] = []
+
+        # 1. Velocity Flag: 10+ txns by one account in one calendar day
+        vel_hits = con.execute(
+            """
+            SELECT account_id, txn_date, COUNT(*) AS txn_count, SUM(amount_inr) AS daily_total
+            FROM transactions
+            GROUP BY account_id, txn_date
+            HAVING COUNT(*) >= 10
+            ORDER BY txn_count DESC, account_id ASC
+            """
+        ).fetchall()
+
+        for account_id, txn_date, txn_count, daily_total in vel_hits:
+            ev_cur = con.execute(
+                """
+                SELECT txn_id, account_id, txn_ts, amount_inr, channel, counterparty_id
+                FROM transactions
+                WHERE account_id = ? AND txn_date = ?
+                ORDER BY txn_ts ASC, txn_id ASC
+                """,
+                [account_id, txn_date],
+            )
+            evidence = _rows_to_dicts(ev_cur)
+            distinct_cp = len({r["counterparty_id"] for r in evidence})
+            flags.append(
+                {
+                    "flag_id": f"velocity_flag__{account_id}__{txn_date}",
+                    "rule_id": "velocity_flag",
+                    "rule_name": "Velocity Spike",
+                    "rule_condition": "10+ transactions by one account in one calendar day",
+                    "account_id": account_id,
+                    "window_label": txn_date,
+                    "summary_metric": f"{txn_count} txns on {txn_date} · {format_inr(daily_total)}",
+                    "headline_stat": f"{txn_count} txns / day",
+                    "total_amount_inr": int(daily_total) if float(daily_total).is_integer() else round(daily_total, 2),
+                    "evidence_count": len(evidence),
+                    "distinct_counterparties": distinct_cp,
+                    "bigquery_sql": BIGQUERY_SQL["velocity_flag"],
+                    "evidence_rows": evidence,
+                }
+            )
+
+        # 2. Structuring-like Flag: 3+ txns between ₹9,000 and ₹9,999 by one account
+        struct_hits = con.execute(
+            """
+            SELECT account_id, COUNT(*) AS txn_count, SUM(amount_inr) AS band_total,
+                   MIN(txn_date) AS start_date, MAX(txn_date) AS end_date
+            FROM transactions
+            WHERE amount_inr BETWEEN 9000 AND 9999
+            GROUP BY account_id
+            HAVING COUNT(*) >= 3
+            ORDER BY txn_count DESC, band_total DESC, account_id ASC
+            """
+        ).fetchall()
+
+        for account_id, txn_count, band_total, start_date, end_date in struct_hits:
+            ev_cur = con.execute(
+                """
+                SELECT txn_id, account_id, txn_ts, amount_inr, channel, counterparty_id
+                FROM transactions
+                WHERE account_id = ? AND amount_inr BETWEEN 9000 AND 9999
+                ORDER BY txn_ts ASC, txn_id ASC
+                """,
+                [account_id],
+            )
+            evidence = _rows_to_dicts(ev_cur)
+            distinct_cp = len({r["counterparty_id"] for r in evidence})
+            win = start_date if start_date == end_date else f"{start_date} → {end_date}"
+            flags.append(
+                {
+                    "flag_id": f"structuring_flag__{account_id}",
+                    "rule_id": "structuring_flag",
+                    "rule_name": "Structuring-Like Band",
+                    "rule_condition": "3+ transactions between ₹9,000 and ₹9,999 by one account",
+                    "account_id": account_id,
+                    "window_label": win,
+                    "summary_metric": f"{txn_count} txns · {format_inr(band_total)} total",
+                    "headline_stat": f"{txn_count} txns · {format_inr(band_total)}",
+                    "total_amount_inr": int(band_total) if float(band_total).is_integer() else round(band_total, 2),
+                    "evidence_count": len(evidence),
+                    "distinct_counterparties": distinct_cp,
+                    "bigquery_sql": BIGQUERY_SQL["structuring_flag"],
+                    "evidence_rows": evidence,
+                }
+            )
+
+        # 3. Large-Value Burst Flag: Account-day total >= ₹2,00,000
+        burst_hits = con.execute(
+            """
+            SELECT account_id, txn_date, COUNT(*) AS txn_count, SUM(amount_inr) AS daily_total
+            FROM transactions
+            GROUP BY account_id, txn_date
+            HAVING SUM(amount_inr) >= 200000
+            ORDER BY account_id ASC, daily_total DESC
+            """
+        ).fetchall()
+
+        for account_id, txn_date, txn_count, daily_total in burst_hits:
+            ev_cur = con.execute(
+                """
+                SELECT txn_id, account_id, txn_ts, amount_inr, channel, counterparty_id
+                FROM transactions
+                WHERE account_id = ? AND txn_date = ?
+                ORDER BY txn_ts ASC, txn_id ASC
+                """,
+                [account_id, txn_date],
+            )
+            evidence = _rows_to_dicts(ev_cur)
+            distinct_cp = len({r["counterparty_id"] for r in evidence})
+            flags.append(
+                {
+                    "flag_id": f"large_value_burst_flag__{account_id}__{txn_date}",
+                    "rule_id": "large_value_burst_flag",
+                    "rule_name": "Large-Value Daily Burst",
+                    "rule_condition": "Account-day total ≥ ₹2,00,000",
+                    "account_id": account_id,
+                    "window_label": txn_date,
+                    "summary_metric": f"{format_inr(daily_total)} across {txn_count} txns on {txn_date}",
+                    "headline_stat": format_inr(daily_total),
+                    "total_amount_inr": int(daily_total) if float(daily_total).is_integer() else round(daily_total, 2),
+                    "evidence_count": len(evidence),
+                    "distinct_counterparties": distinct_cp,
+                    "bigquery_sql": BIGQUERY_SQL["large_value_burst_flag"],
+                    "evidence_rows": evidence,
+                }
+            )
+
+        # 4. Round-Amount Fan-Out Flag: MOD(amount_inr, 10000) = 0 to 5+ distinct counterparties
+        fanout_hits = con.execute(
+            """
+            SELECT account_id,
+                   COUNT(*) AS round_txn_count,
+                   COUNT(DISTINCT counterparty_id) AS distinct_cp,
+                   SUM(amount_inr) AS round_total,
+                   MIN(txn_date) AS start_date,
+                   MAX(txn_date) AS end_date
+            FROM transactions
+            WHERE CAST(amount_inr AS BIGINT) % 10000 = 0
+              AND amount_inr = FLOOR(amount_inr)
+              AND amount_inr > 0
+            GROUP BY account_id
+            HAVING COUNT(DISTINCT counterparty_id) >= 5
+            ORDER BY distinct_cp DESC, round_total DESC, account_id ASC
+            """
+        ).fetchall()
+
+        for account_id, round_txn_count, distinct_cp, round_total, start_date, end_date in fanout_hits:
+            ev_cur = con.execute(
+                """
+                SELECT txn_id, account_id, txn_ts, amount_inr, channel, counterparty_id
+                FROM transactions
+                WHERE account_id = ?
+                  AND CAST(amount_inr AS BIGINT) % 10000 = 0
+                  AND amount_inr = FLOOR(amount_inr)
+                  AND amount_inr > 0
+                ORDER BY txn_ts ASC, txn_id ASC
+                """,
+                [account_id],
+            )
+            evidence = _rows_to_dicts(ev_cur)
+            win = start_date if start_date == end_date else f"{start_date} → {end_date}"
+            flags.append(
+                {
+                    "flag_id": f"round_amount_fanout_flag__{account_id}",
+                    "rule_id": "round_amount_fanout_flag",
+                    "rule_name": "Round-Amount Fan-Out",
+                    "rule_condition": "MOD(amount_inr, 10000) = 0 sent to 5+ distinct counterparties",
+                    "account_id": account_id,
+                    "window_label": win,
+                    "summary_metric": f"{distinct_cp} counterparties · {round_txn_count} round txns ({format_inr(round_total)})",
+                    "headline_stat": f"{distinct_cp} counterparties",
+                    "total_amount_inr": int(round_total) if float(round_total).is_integer() else round(round_total, 2),
+                    "evidence_count": len(evidence),
+                    "distinct_counterparties": distinct_cp,
+                    "bigquery_sql": BIGQUERY_SQL["round_amount_fanout_flag"],
+                    "evidence_rows": evidence,
+                }
+            )
+
+        summary = con.execute(
+            """
+            SELECT COUNT(*) AS row_count,
+                   COUNT(DISTINCT account_id) AS account_count,
+                   SUM(amount_inr) AS total_volume_inr,
+                   MIN(txn_date) AS min_date,
+                   MAX(txn_date) AS max_date
+            FROM transactions
+            """
+        ).fetchone()
+
+        return {
+            "dataset": {
+                "source_name": source_name,
+                "is_synthetic": True,
+                "row_count": summary[0],
+                "account_count": summary[1],
+                "total_volume_inr": int(summary[2]) if float(summary[2]).is_integer() else round(summary[2], 2),
+                "date_range": f"{summary[3]} → {summary[4]}",
+                "rules_evaluated": 4,
+            },
+            "flags": flags,
+        }
+    finally:
+        con.close()

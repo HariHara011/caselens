@@ -1,0 +1,187 @@
+"""Grounded Gemini API client for CaseLens using the unified google-genai SDK.
+
+Security & Grounding Guarantees:
+1. Reads GEMINI_API_KEY strictly from environment variables (never hardcoded, never exposed).
+2. Sends ONLY a single flag's metadata and its triggering evidence_rows—never the full CSV.
+3. Enforces the exact 4-part CaseLens investigation contract + human-in-the-loop closing line.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from google import genai
+from google.genai import types
+
+CLOSING_LINE = "Analyst decision required — approve, edit, or dismiss."
+
+SYSTEM_INSTRUCTION = """You are CaseLens, an evidence-first compliance investigation copilot.
+Use only the evidence given. Do not invent accounts, amounts, or dates.
+Never accuse a party of a crime or state a legal conclusion (avoid claiming "money laundering confirmed" or "illegal structuring proven"; describe observable transaction patterns only).
+
+Format your response into four clearly labeled sections using exact facts from the evidence rows:
+1) Case Summary (exactly 5 plain lines)
+2) Why This Pattern Matters (exactly 2 lines, objective risk context with NO legal conclusion)
+3) Investigation Checklist (exactly 5 numbered action points for the compliance analyst)
+4) Next BigQuery SQL Check (exactly 1 ready-to-run BigQuery Standard SQL query inside a ```sql fenced block scoped to this account_id)
+
+End your response on its own final line with the exact text:
+Analyst decision required — approve, edit, or dismiss."""
+
+
+class GeminiKeyMissingError(RuntimeError):
+    """Raised when GEMINI_API_KEY is not configured in the server environment."""
+
+
+class GeminiDraftError(RuntimeError):
+    """Raised when the upstream Gemini API request fails."""
+
+
+def is_gemini_configured() -> bool:
+    """Return True if GEMINI_API_KEY or Enterprise ADC config is present (boolean only)."""
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        return True
+    if os.environ.get("GOOGLE_GENAI_USE_ENTERPRISE", "").lower() == "true":
+        return True
+    return False
+
+
+def _sanitize_evidence_rows(evidence_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip any unexpected fields so strictly the 6 locked schema columns reach Gemini."""
+    allowed_keys = ("txn_id", "account_id", "txn_ts", "amount_inr", "channel", "counterparty_id")
+    sanitized: list[dict[str, Any]] = []
+    for row in evidence_rows:
+        sanitized.append({k: row[k] for k in allowed_keys if k in row})
+    return sanitized
+
+
+def build_grounded_prompt(
+    *,
+    flag_id: str,
+    rule_name: str,
+    rule_condition: str,
+    account_id: str,
+    summary_metric: str,
+    evidence_rows: list[dict[str, Any]],
+) -> str:
+    """Build the strictly grounded user prompt containing ONLY this flag's evidence rows."""
+    clean_rows = _sanitize_evidence_rows(evidence_rows)
+    total_inr = sum(float(r.get("amount_inr", 0)) for r in clean_rows)
+    total_display = int(total_inr) if total_inr.is_integer() else round(total_inr, 2)
+
+    evidence_json = json.dumps(clean_rows, indent=2, ensure_ascii=False)
+    return (
+        "Use only the evidence given. Do not invent accounts, amounts, or dates. Write:\n"
+        "1) case summary in 5 plain lines,\n"
+        "2) why this pattern matters in 2 lines with no legal conclusion,\n"
+        "3) a 5-point investigation checklist,\n"
+        "4) one ready-to-run BigQuery SQL query for the next check.\n"
+        f"End with: {CLOSING_LINE}\n\n"
+        "--- FLAG METADATA ---\n"
+        f"Flag ID: {flag_id}\n"
+        f"Rule Triggered: {rule_name} ({rule_condition})\n"
+        f"Account ID: {account_id}\n"
+        f"Summary Metric: {summary_metric}\n"
+        f"Evidence Row Count: {len(clean_rows)}\n"
+        f"Exact Sum of Evidence Rows (INR): {total_display}\n\n"
+        "--- TRIGGERING EVIDENCE ROWS (ONLY THESE ROWS; FULL DATASET EXCLUDED) ---\n"
+        f"{evidence_json}\n"
+    )
+
+
+def _ensure_closing_line(text: str) -> str:
+    stripped = text.strip()
+    if stripped.endswith(CLOSING_LINE):
+        return stripped
+    # Replace minor dash variations if present at the very end
+    lines = [ln.rstrip() for ln in stripped.splitlines()]
+    if lines and "analyst decision required" in lines[-1].lower():
+        lines[-1] = CLOSING_LINE
+        return "\n".join(lines)
+    return f"{stripped}\n\n{CLOSING_LINE}"
+
+
+async def generate_investigation_draft(
+    *,
+    flag_id: str,
+    rule_name: str,
+    rule_condition: str,
+    account_id: str,
+    summary_metric: str,
+    evidence_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Generate a grounded compliance investigation note via google-genai."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    use_enterprise = os.environ.get("GOOGLE_GENAI_USE_ENTERPRISE", "").lower() == "true"
+
+    if not api_key and not use_enterprise:
+        raise GeminiKeyMissingError(
+            "GEMINI_API_KEY is not set in the server environment. "
+            "Add GEMINI_API_KEY to your local .env file or mount it from Google Cloud Secret Manager."
+        )
+
+    clean_rows = _sanitize_evidence_rows(evidence_rows)
+    prompt = build_grounded_prompt(
+        flag_id=flag_id,
+        rule_name=rule_name,
+        rule_condition=rule_condition,
+        account_id=account_id,
+        summary_metric=summary_metric,
+        evidence_rows=clean_rows,
+    )
+
+    configured_model = os.environ.get("GEMINI_MODEL", "").strip()
+    # Try explicit GEMINI_MODEL first; otherwise try current recommended GenAI models
+    candidate_models: list[str] = []
+    if configured_model:
+        candidate_models.append(configured_model)
+    for fallback in ("gemini-helium", "gemini-3.5-flash-lite", "gemini-2.5-flash"):
+        if fallback not in candidate_models:
+            candidate_models.append(fallback)
+
+    client = genai.Client() if use_enterprise and not api_key else genai.Client(api_key=api_key)
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_INSTRUCTION,
+        temperature=0.1,
+        max_output_tokens=1200,
+    )
+
+    last_exc: Exception | None = None
+    for idx, model_id in enumerate(candidate_models):
+        try:
+            response = await client.aio.models.generate_content(
+                model=model_id,
+                contents=prompt,
+                config=config,
+            )
+            draft_raw = response.text or ""
+            if not draft_raw.strip():
+                raise GeminiDraftError("Gemini returned an empty response body.")
+
+            final_draft = _ensure_closing_line(draft_raw)
+            total_inr = sum(float(r.get("amount_inr", 0)) for r in clean_rows)
+            return {
+                "flag_id": flag_id,
+                "account_id": account_id,
+                "draft_markdown": final_draft,
+                "closing_line": CLOSING_LINE,
+                "grounding_audit": {
+                    "account_id": account_id,
+                    "evidence_rows_sent": len(clean_rows),
+                    "evidence_total_inr": int(total_inr) if total_inr.is_integer() else round(total_inr, 2),
+                    "full_csv_excluded": True,
+                    "model_used": model_id,
+                },
+            }
+        except Exception as exc:
+            last_exc = exc
+            err_msg = str(exc).lower()
+            # Only try next candidate model if the model ID was not found/supported on this endpoint
+            is_model_not_found = ("404" in err_msg or "not found" in err_msg or "not supported" in err_msg)
+            if not configured_model and is_model_not_found and idx < len(candidate_models) - 1:
+                continue
+            break
+
+    raise GeminiDraftError(f"Gemini draft generation failed: {last_exc}") from last_exc
