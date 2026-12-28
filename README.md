@@ -5,8 +5,10 @@
 
 CaseLens screens UPI and NEFT transaction batches using 4 transparent BigQuery-standard SQL rules, surfaces the **exact triggering CSV rows** (zero opaque risk scores), drafts a strictly grounded investigation note via the **Gemini API** (`google-genai`), verifies citations deterministically (`5/5` grounding checks), runs Gemini’s follow-up BigQuery SQL live in a read-only DuckDB sandbox, and enforces **human-in-the-loop** sign-off (`Approve`, `Edit`, or `Dismiss`) with signed audit-pack exports.
 
+* **Live Public App (Google Cloud Run · `asia-south1`):** https://caselens-431529065879.asia-south1.run.app
+* **Public GitHub Repo:** https://github.com/HariHara011/caselens
 * **Design System:** [DESIGN.md](./DESIGN.md) (Editorial Slate & Cobalt via Google Stitch)
-* **End-to-End Security Architecture:** [SECURITY.md](./SECURITY.md) (Per-session isolation, CSP, read-only SQL sandbox, secret redaction, rate limits — **28/28 tests passing**)
+* **End-to-End Security Architecture:** [SECURITY.md](./SECURITY.md) (Per-session isolation, CSP, read-only SQL sandbox, secret redaction, rate limits — **33/33 tests passing**)
 
 ---
 

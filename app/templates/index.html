@@ -1819,8 +1819,8 @@
         submitDecision('dismissed', note, dismissReasonInput.value.trim());
       });
 
-      // Boot: Check health & auto-load workbench only if ?view=workbench or ?flag=... in URL
-      fetchJsonWithRetry('/healthz', {}, 2)
+      // Boot: Check health via /api/health (Cloud Run GFE reserves /healthz) & auto-load workbench only if ?view=workbench or ?flag=... in URL
+      fetchJsonWithRetry('/api/health', {}, 2)
         .then(({ data }) => {
           updateGeminiPill(data.gemini_configured);
           updateBigQueryControls(data.bigquery_configured, data.bigquery_table);

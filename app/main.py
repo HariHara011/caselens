@@ -245,6 +245,7 @@ class FollowUpSQLRequest(BaseModel):
 
 
 @app.get("/healthz")
+@app.get("/api/health")
 async def healthcheck() -> dict[str, Any]:
     """Startup and liveness probe endpoint. Never exposes secret values."""
     _, bq_table = get_bigquery_config()
