@@ -22,6 +22,14 @@ from fastapi import FastAPI, File, HTTPException, Query, Request, Response, Uplo
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+from app.bigquery_client import (
+    BigQueryExecutionError,
+    BigQueryNotConfiguredError,
+    get_bigquery_config,
+    is_bigquery_configured,
+    run_all_rules_in_bigquery,
+    run_followup_sql_in_bigquery,
+)
 from app.gemini_client import (
     GeminiDraftError,
     GeminiKeyMissingError,
@@ -239,11 +247,14 @@ class FollowUpSQLRequest(BaseModel):
 @app.get("/healthz")
 async def healthcheck() -> dict[str, Any]:
     """Startup and liveness probe endpoint. Never exposes secret values."""
+    _, bq_table = get_bigquery_config()
     return {
         "status": "ok",
         "service": "caselens",
         "synthetic_data_badge_enforced": True,
         "gemini_configured": is_gemini_configured(),
+        "bigquery_configured": is_bigquery_configured(),
+        "bigquery_table": bq_table or None,
         "sample_csv_ready": SAMPLE_CSV_PATH.exists(),
         "extended_csv_ready": EXTENDED_CSV_PATH.exists(),
         "bigquery_console_url": _get_bigquery_console_url(),
@@ -275,13 +286,66 @@ async def analyze_sample(
     session["rows"] = cached["rows"]
     session["dataset"] = dict(cached["dataset"])
     session["flags"] = cached["flags"]
+    session["dataset"]["engine"] = "DuckDB (In-Memory)"
     return {
         "dataset": session["dataset"],
         "flags": session["flags"],
         "gemini_configured": is_gemini_configured(),
+        "bigquery_configured": is_bigquery_configured(),
         "bigquery_console_url": _get_bigquery_console_url(),
         "decisions": session["decisions"],
     }
+
+
+@app.post("/api/analyze/bigquery")
+async def analyze_bigquery(request: Request, response: Response) -> Response:
+    """Execute all 4 compliance rules directly inside Google BigQuery via ADC."""
+    sid, session = _get_or_create_session(request, response)
+    client_ip = request.client.host if request.client else "unknown"
+    _enforce_rate_limit(f"sql:{sid}:{client_ip}", SQL_RATE_LIMIT)
+
+    try:
+        result = run_all_rules_in_bigquery()
+    except BigQueryNotConfiguredError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error_code": "BIGQUERY_NOT_CONFIGURED",
+                "detail": str(exc),
+                "remediation": "Run 'gcloud auth application-default login', upload sample data via scripts/load_sample_to_bigquery.py, and set BIGQUERY_PROJECT_ID & BIGQUERY_TABLE in .env.",
+            },
+        )
+    except BigQueryExecutionError as exc:
+        return JSONResponse(
+            status_code=502,
+            content={
+                "error_code": "BIGQUERY_EXECUTION_ERROR",
+                "detail": str(exc),
+                "remediation": "Verify ADC login and read-only BigQuery roles (roles/bigquery.jobUser + roles/bigquery.dataViewer).",
+            },
+        )
+
+    session["decisions"] = {}
+    session["drafts"] = {}
+    # Keep evidence rows available locally if needed; primary execution engine is Google BigQuery
+    session["rows"] = [row for flag in result["flags"] for row in flag.get("evidence_rows", [])]
+    session["dataset"] = result["dataset"]
+    session["flags"] = result["flags"]
+
+    out = JSONResponse(
+        status_code=200,
+        content={
+            "dataset": session["dataset"],
+            "flags": session["flags"],
+            "gemini_configured": is_gemini_configured(),
+            "bigquery_configured": True,
+            "bigquery_console_url": _get_bigquery_console_url(),
+            "decisions": session["decisions"],
+        },
+    )
+    for header_name, header_val in response.raw_headers:
+        out.raw_headers.append((header_name, header_val))
+    return out
 
 
 @app.post("/api/analyze/upload")
@@ -314,9 +378,11 @@ async def analyze_upload(request: Request, response: Response, file: UploadFile 
     result = run_all_rules(rows, source_name=raw_name)
     result["dataset"]["sha256"] = compute_dataset_sha256(csv_text)
     session["rows"] = rows
+    result["dataset"]["engine"] = "DuckDB (In-Memory)"
     session["dataset"] = result["dataset"]
     session["flags"] = result["flags"]
     result["gemini_configured"] = is_gemini_configured()
+    result["bigquery_configured"] = is_bigquery_configured()
     result["bigquery_console_url"] = _get_bigquery_console_url()
     result["decisions"] = session["decisions"]
     return result
@@ -416,6 +482,31 @@ async def run_followup_sql(request: Request, response: Response, payload: Follow
         return run_readonly_followup_sql(session["rows"], payload.sql)
     except SQLSafetyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/sql/run-bigquery")
+async def run_followup_sql_bq(request: Request, response: Response, payload: FollowUpSQLRequest) -> Response:
+    """Execute a read-only SELECT follow-up SQL query directly in Google BigQuery (100 MB cap)."""
+    sid, _ = _get_or_create_session(request, response)
+    client_ip = request.client.host if request.client else "unknown"
+    _enforce_rate_limit(f"sql:{sid}:{client_ip}", SQL_RATE_LIMIT)
+
+    try:
+        result = run_followup_sql_in_bigquery(payload.sql)
+        out = JSONResponse(status_code=200, content=result)
+        for header_name, header_val in response.raw_headers:
+            out.raw_headers.append((header_name, header_val))
+        return out
+    except BigQueryNotConfiguredError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"error_code": "BIGQUERY_NOT_CONFIGURED", "detail": str(exc)},
+        )
+    except BigQueryExecutionError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"error_code": "BIGQUERY_SQL_ERROR", "detail": str(exc)},
+        )
 
 
 @app.get("/api/export/audit-pack")

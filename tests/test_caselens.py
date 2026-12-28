@@ -604,3 +604,86 @@ def test_bigquery_env_wiring_updates_sql_and_console_url(monkeypatch: pytest.Mon
     assert all("`caselens-prod-demo.caselens.transactions`" in f["bigquery_sql"] for f in body["flags"])
     SAMPLE_CACHE.clear()
 
+
+# ---------------------------------------------------------------------------
+# 7. Real Google BigQuery Dual-Engine Client & Endpoints
+# ---------------------------------------------------------------------------
+
+
+def test_bigquery_sql_validator_rewrites_table_and_blocks_dml_ddl() -> None:
+    from app.bigquery_client import BigQueryExecutionError, validate_and_rewrite_bq_sql
+
+    rewritten = validate_and_rewrite_bq_sql(
+        "SELECT account_id, SUM(amount_inr) FROM `project_id.dataset_id.transactions` WHERE account_id = 'ACC9002' GROUP BY 1;",
+        "my-proj.caselens.transactions",
+    )
+    assert "`my-proj.caselens.transactions`" in rewritten
+    assert not rewritten.endswith(";")
+
+    for dangerous in (
+        "DROP TABLE `my-proj.caselens.transactions`",
+        "DELETE FROM `my-proj.caselens.transactions` WHERE TRUE",
+        "EXPORT DATA OPTIONS(uri='gs://bucket/*') AS SELECT * FROM `my-proj.caselens.transactions`",
+        "SELECT 1; DROP TABLE x",
+    ):
+        with pytest.raises(BigQueryExecutionError):
+            validate_and_rewrite_bq_sql(dangerous, "my-proj.caselens.transactions")
+
+
+def test_bigquery_endpoints_return_503_when_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BIGQUERY_PROJECT_ID", raising=False)
+    monkeypatch.delenv("BIGQUERY_TABLE", raising=False)
+
+    r1 = client.post("/api/analyze/bigquery")
+    assert r1.status_code == 503
+    assert r1.json()["error_code"] == "BIGQUERY_NOT_CONFIGURED"
+
+    r2 = client.post("/api/sql/run-bigquery", json={"sql": "SELECT 1"})
+    assert r2.status_code == 503
+    assert r2.json()["error_code"] == "BIGQUERY_NOT_CONFIGURED"
+
+
+def test_bigquery_dual_engine_mocked_live_routes() -> None:
+    mock_bq_analysis = {
+        "dataset": {
+            "source_name": "BigQuery · demo-proj.caselens.transactions",
+            "engine": "Google BigQuery",
+            "is_synthetic": True,
+            "row_count": 641,
+            "account_count": 154,
+            "total_volume_inr": 3572600,
+            "date_range": "2026-12-18 → 2026-12-23",
+            "rules_evaluated": 4,
+            "bigquery_table": "demo-proj.caselens.transactions",
+            "bigquery_job_ids": ["bq_job_001", "bq_job_002"],
+            "total_bytes_processed": 49152,
+        },
+        "flags": [],
+    }
+    mock_bq_sql = {
+        "engine": "Google BigQuery",
+        "columns": ["account_id", "total_inr"],
+        "rows": [{"account_id": "ACC9002", "total_inr": 68340}],
+        "row_count": 1,
+        "truncated": False,
+        "elapsed_ms": 412.5,
+        "bigquery_job_id": "bq_job_followup_99",
+        "bytes_processed": 24576,
+        "executed_sql": "SELECT account_id, SUM(amount_inr) AS total_inr FROM `demo-proj.caselens.transactions` GROUP BY 1",
+    }
+
+    with patch("app.main.run_all_rules_in_bigquery", return_value=mock_bq_analysis):
+        resp = client.post("/api/analyze/bigquery")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["dataset"]["engine"] == "Google BigQuery"
+        assert body["dataset"]["bigquery_job_ids"] == ["bq_job_001", "bq_job_002"]
+
+    with patch("app.main.run_followup_sql_in_bigquery", return_value=mock_bq_sql):
+        sql_resp = client.post("/api/sql/run-bigquery", json={"sql": "SELECT account_id, SUM(amount_inr) FROM `project_id.compliance.transactions` GROUP BY 1"})
+        assert sql_resp.status_code == 200
+        sql_body = sql_resp.json()
+        assert sql_body["engine"] == "Google BigQuery"
+        assert sql_body["bigquery_job_id"] == "bq_job_followup_99"
+        assert sql_body["rows"][0]["total_inr"] == 68340
+

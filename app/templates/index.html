@@ -344,6 +344,18 @@
               <span class="material-symbols-outlined text-body-md text-light-primary" aria-hidden="true">dataset</span>
               <span id="btn-load-extended-label">Load Multi-Fraud Mix (1,200 Rows · 6 Mule Rings)</span>
             </button>
+            <button
+              type="button"
+              id="btn-load-bigquery"
+              hidden
+              class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-secondary text-light-on-secondary font-label text-label-md hover:opacity-90 transition-opacity duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-secondary focus-visible:ring-offset-2 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              <span class="material-symbols-outlined text-body-md" aria-hidden="true">cloud_done</span>
+              <span id="btn-load-bigquery-label">Query Live Google BigQuery Table</span>
+            </button>
+            <p id="bigquery-status-hint" class="text-center font-body text-label-md text-light-on-surface-variant">
+              Dual-Engine Ready: DuckDB (local CSV) + Google BigQuery (via ADC)
+            </p>
           </footer>
         </article>
       </div>
@@ -425,6 +437,12 @@
               class="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-mono text-label-sm text-light-on-surface-variant tabular-nums"
             >
               Batch: ₹0
+            </span>
+            <span
+              id="engine-badge-pill"
+              class="inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded-full bg-light-surface-variant font-label text-label-sm text-light-primary"
+            >
+              Engine: DuckDB
             </span>
           </div>
           <div class="flex flex-wrap items-center gap-gutter-sm">
@@ -774,6 +792,7 @@
         checksOpenMap: {},    // flag_id -> boolean
         decisions: {},        // flag_id -> decision record
         geminiConfigured: false,
+        bigqueryConfigured: false,
         bigqueryConsoleUrl: null,
       };
 
@@ -994,6 +1013,18 @@
         syncUrl();
       }
 
+      function updateBigQueryControls(configured, tableName) {
+        state.bigqueryConfigured = Boolean(configured);
+        const btnBq = document.getElementById('btn-load-bigquery');
+        const hintBq = document.getElementById('bigquery-status-hint');
+        if (btnBq) btnBq.hidden = !state.bigqueryConfigured;
+        if (hintBq) {
+          hintBq.textContent = state.bigqueryConfigured
+            ? `Live BigQuery Connected · ${tableName || 'Active Table'} (100 MB cap)`
+            : 'Dual-Engine Ready: DuckDB (instant local) + Google BigQuery (set BIGQUERY_TABLE in .env)';
+        }
+      }
+
       function renderProgress() {
         if (!state.dataset) return;
         const totalFlags = state.flags.length;
@@ -1002,6 +1033,12 @@
         caseProgressPill.textContent = `${totalFlags} Flags Detected · ${reviewed} Reviewed`;
         batchVolumePill.textContent = `Batch: ${formatInr(state.dataset.total_volume_inr)} (${state.dataset.date_range})`;
         flagRailHeading.textContent = `Detected Flags (${totalFlags})`;
+        const engPill = document.getElementById('engine-badge-pill');
+        if (engPill) {
+          const eng = state.dataset.engine || 'DuckDB (In-Memory)';
+          const jobs = state.dataset.bigquery_job_ids?.length;
+          engPill.textContent = jobs ? `Engine: ${eng} (${jobs} jobs)` : `Engine: ${eng}`;
+        }
       }
 
       function renderFlagRail() {
@@ -1087,12 +1124,19 @@
             `).join('')
           : `<tr><td colspan="${Math.max(1, d.columns.length)}" class="px-gutter-sm py-gutter-sm font-body text-body-sm text-light-on-surface-variant text-center">Query returned 0 rows.</td></tr>`;
 
+        const engineLabel = d.engine === 'Google BigQuery'
+          ? `Live Google BigQuery · Job ${escapeHtml((d.bigquery_job_id || '').slice(0, 14))}…`
+          : 'Live DuckDB Result · Read-Only';
+        const bytesNote = d.bytes_processed
+          ? ` · ${Math.max(1, Math.round(d.bytes_processed / 1024))} KB`
+          : '';
+
         return `
           <div class="mt-gutter-xs rounded border border-light-outline-variant overflow-hidden bg-light-surface-container-lowest">
-            <div class="flex items-center justify-between gap-gutter-xs bg-light-surface-container-low px-gutter-sm py-gutter-xs border-b border-light-outline-variant">
-              <span class="font-label text-label-sm text-light-secondary">Live DuckDB Result · Read-Only</span>
+            <div class="flex flex-wrap items-center justify-between gap-gutter-xs bg-light-surface-container-low px-gutter-sm py-gutter-xs border-b border-light-outline-variant">
+              <span class="font-label text-label-sm text-light-secondary">${engineLabel}</span>
               <span class="font-mono text-label-sm text-light-on-surface-variant tabular-nums">
-                ${d.row_count} row${d.row_count === 1 ? '' : 's'}${d.row_count > 12 ? ' (showing top 12)' : ''} · ${d.elapsed_ms} ms
+                ${d.row_count} row${d.row_count === 1 ? '' : 's'}${d.row_count > 12 ? ' (showing top 12)' : ''} · ${d.elapsed_ms} ms${bytesNote}
               </span>
             </div>
             <div class="overflow-x-auto max-h-56 panel-scroll">
@@ -1129,6 +1173,17 @@
                       <span class="material-symbols-outlined text-label-md" aria-hidden="true">play_arrow</span>
                       <span>Run on Batch</span>
                     </button>
+                    ${state.bigqueryConfigured ? `
+                      <button
+                        type="button"
+                        data-action="run-draft-sql-bq"
+                        data-sql="${escapeHtml(sql)}"
+                        class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-secondary text-light-on-secondary hover:opacity-90 font-label text-label-sm transition-opacity duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-secondary"
+                      >
+                        <span class="material-symbols-outlined text-label-md" aria-hidden="true">cloud_done</span>
+                        <span>Run in BigQuery</span>
+                      </button>
+                    ` : ''}
                     <button
                       type="button"
                       data-action="copy-draft-sql"
@@ -1590,11 +1645,31 @@
         }
       }
 
+      async function loadBigQueryDataset() {
+        const btnBq = document.getElementById('btn-load-bigquery');
+        const labelBq = document.getElementById('btn-load-bigquery-label');
+        if (btnBq) btnBq.disabled = true;
+        if (labelBq) labelBq.textContent = 'Querying Google BigQuery…';
+        try {
+          const reqPromise = fetchJsonWithRetry('/api/analyze/bigquery', { method: 'POST' }, 0);
+          const { resp, data } = await runInteractiveProfilingTransition('Live Google BigQuery Table', reqPromise);
+          if (!resp.ok) throw new Error(data.detail || 'Could not query BigQuery table.');
+          await applyAnalysisPayload(data);
+        } catch (err) {
+          showError('BigQuery query failed', err.message || String(err));
+        } finally {
+          if (btnBq) btnBq.disabled = false;
+          if (labelBq) labelBq.textContent = 'Query Live Google BigQuery Table';
+        }
+      }
+
       // Wire Up Event Listeners
       navIntakeBtn.addEventListener('click', () => setActiveView('intake'));
       navWorkbenchBtn.addEventListener('click', () => setActiveView('workbench'));
       document.getElementById('btn-load-sample').addEventListener('click', () => loadSampleDataset('standard'));
       document.getElementById('btn-load-extended').addEventListener('click', () => loadSampleDataset('extended'));
+      const btnLoadBq = document.getElementById('btn-load-bigquery');
+      if (btnLoadBq) btnLoadBq.addEventListener('click', loadBigQueryDataset);
       document.getElementById('btn-dismiss-error').addEventListener('click', clearError);
 
       document.getElementById('csv-file-input').addEventListener('change', e => {
@@ -1638,22 +1713,23 @@
         if (flag) copyToClipboard(flag.bigquery_sql, 'BigQuery detection SQL');
       });
 
-      async function runDraftSqlOnBatch(sqlText) {
+      async function runDraftSqlOnBatch(sqlText, useBigQuery = false) {
         const flag = state.flags.find(f => f.flag_id === state.selectedFlagId);
         if (!flag || !sqlText) return;
         state.sqlResultMap[flag.flag_id] = { loading: true, error: null, data: null };
         renderCopilotPanel(flag);
+        const endpoint = useBigQuery ? '/api/sql/run-bigquery' : '/api/sql/run';
         try {
-          const { resp, data } = await fetchJsonWithRetry('/api/sql/run', {
+          const { resp, data } = await fetchJsonWithRetry(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sql: sqlText }),
-          });
+          }, useBigQuery ? 0 : 1);
           if (!resp.ok) {
             state.sqlResultMap[flag.flag_id] = { loading: false, error: data.detail || 'SQL execution failed.', data: null };
           } else {
             state.sqlResultMap[flag.flag_id] = { loading: false, error: null, data };
-            showToast(`Executed follow-up SQL: ${data.row_count} rows in ${data.elapsed_ms} ms.`);
+            showToast(`Executed ${useBigQuery ? 'BigQuery' : 'DuckDB'} SQL: ${data.row_count} rows in ${data.elapsed_ms} ms.`);
           }
         } catch (err) {
           state.sqlResultMap[flag.flag_id] = { loading: false, error: err.message || String(err), data: null };
@@ -1670,7 +1746,9 @@
           } else if (action === 'copy-draft-sql') {
             copyToClipboard(actionBtn.getAttribute('data-sql') || '', 'Next BigQuery SQL');
           } else if (action === 'run-draft-sql') {
-            runDraftSqlOnBatch(actionBtn.getAttribute('data-sql') || '');
+            runDraftSqlOnBatch(actionBtn.getAttribute('data-sql') || '', false);
+          } else if (action === 'run-draft-sql-bq') {
+            runDraftSqlOnBatch(actionBtn.getAttribute('data-sql') || '', true);
           } else if (action === 'toggle-grounding-checks') {
             const fid = state.selectedFlagId;
             if (fid) {
@@ -1745,9 +1823,13 @@
       fetchJsonWithRetry('/healthz', {}, 2)
         .then(({ data }) => {
           updateGeminiPill(data.gemini_configured);
+          updateBigQueryControls(data.bigquery_configured, data.bigquery_table);
           state.bigqueryConsoleUrl = data.bigquery_console_url || null;
         })
-        .catch(() => updateGeminiPill(false));
+        .catch(() => {
+          updateGeminiPill(false);
+          updateBigQueryControls(false, null);
+        });
 
       const initialParams = new URLSearchParams(window.location.search);
       if (initialParams.get('view') === 'workbench' || initialParams.get('flag')) {
