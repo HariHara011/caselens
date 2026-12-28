@@ -168,14 +168,14 @@
 
   <!-- Shared Top App Shell (Stitch Editorial Slate & Cobalt) -->
   <header class="bg-light-surface-container-lowest border-b border-light-outline-variant px-page-margin py-gutter-md sticky top-0 z-20">
-    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-gutter-md">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-gutter-sm">
       <div class="flex items-center gap-gutter-md min-w-0">
         <div class="w-9 h-9 rounded bg-light-primary text-light-on-primary flex items-center justify-center shrink-0" aria-hidden="true">
           <span class="material-symbols-outlined text-headline-md" aria-hidden="true">policy</span>
         </div>
-        <div class="flex flex-wrap items-baseline gap-gutter-sm min-w-0">
+        <div class="flex items-baseline gap-gutter-sm min-w-0">
           <span class="font-headline text-title-lg text-light-on-surface" translate="no">CaseLens</span>
-          <span class="font-body text-body-sm text-light-on-surface-variant truncate">Compliance Investigation Copilot</span>
+          <span class="hidden xl:inline font-body text-body-sm text-light-on-surface-variant truncate">Compliance Investigation Copilot</span>
         </div>
       </div>
 
@@ -200,21 +200,15 @@
         </button>
       </nav>
 
-      <!-- Provenance & Gemini Readiness Pills -->
-      <div class="flex flex-wrap items-center gap-gutter-sm">
+      <!-- Provenance Pill -->
+      <div class="flex items-center gap-gutter-sm">
         <span
           id="synthetic-header-badge"
           role="status"
-          class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm tabular-nums"
+          class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-light-secondary-container text-light-on-secondary-container font-label text-label-sm tabular-nums whitespace-nowrap"
         >
           <span class="w-1.5 h-1.5 rounded-full bg-light-secondary" aria-hidden="true"></span>
           <span id="synthetic-badge-text">Synthetic Data · Demo Ready</span>
-        </span>
-        <span
-          id="gemini-status-pill"
-          class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-low border border-light-outline-variant font-label text-label-sm text-light-on-surface-variant"
-        >
-          Checking Gemini…
         </span>
       </div>
     </div>
@@ -425,9 +419,17 @@
               Batch: ₹0
             </span>
           </div>
-          <span class="font-body text-body-sm text-light-on-surface-variant">
-            Human-in-the-loop required · Nothing is auto-filed
-          </span>
+          <div class="flex flex-wrap items-center gap-gutter-sm">
+            <span
+              id="gemini-status-pill"
+              class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-lowest border border-light-outline-variant font-label text-label-sm text-light-on-surface-variant"
+            >
+              Checking Gemini…
+            </span>
+            <span class="font-body text-body-sm text-light-on-surface-variant">
+              Human-in-the-loop required · Nothing is auto-filed
+            </span>
+          </div>
         </div>
       </div>
 
