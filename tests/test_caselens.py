@@ -398,10 +398,16 @@ def test_readonly_followup_sql_executes_bigquery_style_select_and_blocks_mutatio
     assert len(sample_resp.json()["dataset"]["sha256"]) == 64
 
     bq_query = """
-    -- Check ACC9002 across counterparties
-    SELECT counterparty_id, COUNT(*) AS hits, SUM(amount_inr) AS total_inr
+    -- Check ACC9002 across counterparties with BigQuery TIMESTAMP() & COUNTIF()
+    SELECT
+      counterparty_id,
+      COUNT(*) AS hits,
+      COUNTIF(amount_inr BETWEEN 9000 AND 9999) AS in_band_hits,
+      SUM(amount_inr) AS total_inr
     FROM `project_id.dataset_id.transactions`
     WHERE account_id = 'ACC9002'
+      AND txn_ts >= TIMESTAMP('2026-12-12T00:00:00Z')
+      AND txn_ts < TIMESTAMP('2026-12-29T00:00:00Z')
     GROUP BY counterparty_id
     ORDER BY total_inr DESC;
     """

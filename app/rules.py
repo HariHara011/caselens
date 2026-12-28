@@ -123,10 +123,61 @@ def adapt_bigquery_to_duckdb(raw_sql: str) -> str:
         sql,
         flags=re.IGNORECASE,
     )
-    # Translate common BigQuery date/type idioms
-    sql = re.sub(r"\bDATE\s*\(\s*TIMESTAMP\s*\(\s*txn_ts\s*\)\s*\)", "CAST(SUBSTR(txn_ts, 1, 10) AS DATE)", sql, flags=re.IGNORECASE)
-    sql = re.sub(r"\bDATE\s*\(\s*txn_ts\s*\)", "CAST(SUBSTR(txn_ts, 1, 10) AS DATE)", sql, flags=re.IGNORECASE)
-    sql = re.sub(r"\bTIMESTAMP\s*\(\s*txn_ts\s*\)", "CAST(txn_ts AS TIMESTAMP)", sql, flags=re.IGNORECASE)
+    # Translate common BigQuery date/timestamp/aggregate idioms for DuckDB
+    sql = re.sub(
+        r"\bDATE\s*\(\s*TIMESTAMP\s*\(\s*([^)]+?)\s*\)\s*\)",
+        r"CAST(\1 AS DATE)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bTIMESTAMP\s*\(\s*([^)]+?)\s*\)",
+        r"CAST(\1 AS TIMESTAMP)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bDATETIME\s*\(\s*([^)]+?)\s*\)",
+        r"CAST(\1 AS TIMESTAMP)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bDATE\s*\(\s*([^)]+?)\s*\)",
+        r"CAST(\1 AS DATE)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bCOUNTIF\s*\(\s*([^)]+?)\s*\)",
+        r"COUNT(*) FILTER (WHERE \1)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bSAFE_DIVIDE\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)",
+        r"((\1) / NULLIF((\2), 0))",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bTIMESTAMP_SUB\s*\(\s*([^,]+?)\s*,\s*INTERVAL\s+(\d+)\s+(\w+)\s*\)",
+        r"((\1) - INTERVAL \2 \3)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bTIMESTAMP_ADD\s*\(\s*([^,]+?)\s*,\s*INTERVAL\s+(\d+)\s+(\w+)\s*\)",
+        r"((\1) + INTERVAL \2 \3)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"\bDATE_SUB\s*\(\s*([^,]+?)\s*,\s*INTERVAL\s+(\d+)\s+(\w+)\s*\)",
+        r"((\1) - INTERVAL \2 \3)",
+        sql,
+        flags=re.IGNORECASE,
+    )
     sql = re.sub(r"\bINT64\b", "BIGINT", sql, flags=re.IGNORECASE)
     sql = re.sub(r"\bFLOAT64\b", "DOUBLE", sql, flags=re.IGNORECASE)
     sql = re.sub(r"\bSTRING\b", "VARCHAR", sql, flags=re.IGNORECASE)
@@ -146,8 +197,8 @@ def run_readonly_followup_sql(rows: list[dict[str, Any]], raw_sql: str, max_rows
             CREATE TABLE transactions (
                 txn_id VARCHAR,
                 account_id VARCHAR,
-                txn_ts VARCHAR,
-                txn_date VARCHAR,
+                txn_ts TIMESTAMP,
+                txn_date DATE,
                 amount_inr DOUBLE,
                 channel VARCHAR,
                 counterparty_id VARCHAR
@@ -155,12 +206,12 @@ def run_readonly_followup_sql(rows: list[dict[str, Any]], raw_sql: str, max_rows
             """
         )
         con.executemany(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions VALUES (?, ?, CAST(? AS TIMESTAMP), CAST(? AS DATE), ?, ?, ?)",
             [
                 (
                     r["txn_id"],
                     r["account_id"],
-                    r["txn_ts"],
+                    r["txn_ts"].replace("Z", ""),
                     r["txn_ts"][:10],
                     float(r["amount_inr"]),
                     r["channel"],
