@@ -687,6 +687,61 @@
     </section>
   </main>
 
+  <!-- Interactive SQL Profiling Progress Overlay (Smooth 2.4s Transition) -->
+  <div
+    id="profiling-overlay"
+    hidden
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="profiling-overlay-title"
+    class="fixed inset-0 z-40 flex items-center justify-center bg-light-on-surface/35 backdrop-blur-[2px] p-gutter-lg transition-opacity duration-surface-enter"
+  >
+    <div class="w-full max-w-md rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-xl shadow-lg flex flex-col gap-gutter-md">
+      <div class="flex items-center gap-gutter-md">
+        <div class="w-10 h-10 rounded-md bg-light-primary text-light-on-primary flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-headline-md animate-pulse" aria-hidden="true">query_stats</span>
+        </div>
+        <div class="min-w-0">
+          <h2 id="profiling-overlay-title" class="font-headline text-title-lg text-light-on-surface">
+            Profiling Transaction Batch…
+          </h2>
+          <p id="profiling-overlay-subtitle" class="font-body text-body-sm text-light-on-surface-variant truncate">
+            Running deterministic SQL rules with strict evidence isolation
+          </p>
+        </div>
+      </div>
+
+      <!-- Smooth Cobalt Progress Bar -->
+      <div class="w-full h-2 rounded-full bg-light-surface-container overflow-hidden">
+        <div
+          id="profiling-progress-bar"
+          class="h-full rounded-full bg-light-primary transition-[width] duration-300 ease-out"
+          style="width: 12%;"
+        ></div>
+      </div>
+
+      <!-- Live Interactive Pipeline Steps -->
+      <ol id="profiling-steps-list" class="flex flex-col gap-gutter-sm">
+        <li data-step-idx="0" class="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface">
+          <span data-step-icon class="material-symbols-outlined text-body-md text-light-primary shrink-0" aria-hidden="true">progress_activity</span>
+          <span data-step-text>Validating 6-column CSV schema &amp; SHA-256 fingerprint…</span>
+        </li>
+        <li data-step-idx="1" class="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+          <span data-step-icon class="material-symbols-outlined text-body-md text-light-outline shrink-0" aria-hidden="true">radio_button_unchecked</span>
+          <span data-step-text>Scanning UPI &amp; NEFT transactions in isolated session…</span>
+        </li>
+        <li data-step-idx="2" class="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+          <span data-step-icon class="material-symbols-outlined text-body-md text-light-outline shrink-0" aria-hidden="true">radio_button_unchecked</span>
+          <span data-step-text>Executing 4 deterministic BigQuery-style SQL rules…</span>
+        </li>
+        <li data-step-idx="3" class="flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant">
+          <span data-step-icon class="material-symbols-outlined text-body-md text-light-outline shrink-0" aria-hidden="true">radio_button_unchecked</span>
+          <span data-step-text>Isolating triggering evidence rows for analyst review…</span>
+        </li>
+      </ol>
+    </div>
+  </div>
+
   <!-- Subtle Polite Toast -->
   <div
     id="toast-pill"
@@ -1319,7 +1374,88 @@
         showToast(`Profiled ${intFormatter.format(state.dataset.row_count)} synthetic rows · ${state.flags.length} flags detected.`);
       }
 
-      async function loadSampleDataset(preset = 'standard') {
+      function sleepMs(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+      }
+
+      async function runInteractiveProfilingTransition(label, apiPromise) {
+        const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const overlay = document.getElementById('profiling-overlay');
+        const titleEl = document.getElementById('profiling-overlay-title');
+        const subEl = document.getElementById('profiling-overlay-subtitle');
+        const barEl = document.getElementById('profiling-progress-bar');
+        const stepEls = Array.from(document.querySelectorAll('#profiling-steps-list [data-step-idx]'));
+
+        if (reducedMotion || !overlay) {
+          return await apiPromise;
+        }
+
+        const setStepState = (idx, mode, customText) => {
+          const li = stepEls[idx];
+          if (!li) return;
+          const icon = li.querySelector('[data-step-icon]');
+          const text = li.querySelector('[data-step-text]');
+          if (customText && text) text.textContent = customText;
+          if (mode === 'done') {
+            li.className = 'flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface';
+            icon.textContent = 'check_circle';
+            icon.className = 'material-symbols-outlined text-body-md text-success shrink-0';
+          } else if (mode === 'active') {
+            li.className = 'flex items-center gap-gutter-sm font-body text-body-sm font-medium text-light-on-surface';
+            icon.textContent = 'progress_activity';
+            icon.className = 'material-symbols-outlined text-body-md text-light-primary animate-spin shrink-0';
+          } else {
+            li.className = 'flex items-center gap-gutter-sm font-body text-body-sm text-light-on-surface-variant';
+            icon.textContent = 'radio_button_unchecked';
+            icon.className = 'material-symbols-outlined text-body-md text-light-outline shrink-0';
+          }
+        };
+
+        titleEl.textContent = `Profiling ${label}…`;
+        subEl.textContent = 'Zero black-box risk scores · Deterministic SQL rules';
+        barEl.style.width = '18%';
+        setStepState(0, 'active', 'Validating 6-column CSV schema & SHA-256 fingerprint…');
+        setStepState(1, 'pending', 'Scanning UPI & NEFT transactions in isolated session…');
+        setStepState(2, 'pending', 'Executing 4 deterministic BigQuery-style SQL rules…');
+        setStepState(3, 'pending', 'Isolating triggering evidence rows for analyst review…');
+        overlay.hidden = false;
+        announce(`Profiling ${label}…`);
+
+        try {
+          // Step 1 -> Step 2 (600ms)
+          await sleepMs(550);
+          setStepState(0, 'done');
+          setStepState(1, 'active');
+          barEl.style.width = '46%';
+
+          // Step 2 -> Step 3 (650ms)
+          await sleepMs(600);
+          setStepState(1, 'done');
+          setStepState(2, 'active');
+          barEl.style.width = '76%';
+
+          // Wait for actual API response alongside minimum 650ms step 3 readability
+          const [result] = await Promise.all([apiPromise, sleepMs(650)]);
+          if (!result.resp.ok) {
+            overlay.hidden = true;
+            return result;
+          }
+
+          const rowCnt = intFormatter.format(result.data?.dataset?.row_count || 0);
+          const flagCnt = (result.data?.flags || []).length;
+          setStepState(2, 'done');
+          setStepState(3, 'done', `Isolated ${flagCnt} compliance flag${flagCnt === 1 ? '' : 's'} from ${rowCnt} rows · Opening Workbench…`);
+          barEl.style.width = '100%';
+          await sleepMs(550);
+          overlay.hidden = true;
+          return result;
+        } catch (err) {
+          overlay.hidden = true;
+          throw err;
+        }
+      }
+
+      async function loadSampleDataset(preset = 'standard', skipTransition = false) {
         const isExtended = preset === 'extended';
         const btnStd = document.getElementById('btn-load-sample');
         const btnExt = document.getElementById('btn-load-extended');
@@ -1331,7 +1467,13 @@
         else if (labelStd) labelStd.textContent = 'Profiling 641 rows…';
 
         try {
-          const { resp, data } = await fetchJsonWithRetry(`/api/analyze/sample?preset=${encodeURIComponent(preset)}`, { method: 'POST' });
+          const reqPromise = fetchJsonWithRetry(`/api/analyze/sample?preset=${encodeURIComponent(preset)}`, { method: 'POST' });
+          const { resp, data } = skipTransition
+            ? await reqPromise
+            : await runInteractiveProfilingTransition(
+                isExtended ? 'Multi-Fraud Mix (1,200 Rows)' : 'Sample Dataset (641 Rows)',
+                reqPromise
+              );
           if (!resp.ok) throw new Error(data.detail || 'Could not load sample dataset.');
           await applyAnalysisPayload(data);
         } catch (err) {
@@ -1352,7 +1494,8 @@
         const formData = new FormData();
         formData.append('file', file);
         try {
-          const { resp, data } = await fetchJsonWithRetry('/api/analyze/upload', { method: 'POST', body: formData });
+          const reqPromise = fetchJsonWithRetry('/api/analyze/upload', { method: 'POST', body: formData });
+          const { resp, data } = await runInteractiveProfilingTransition(file.name, reqPromise);
           if (!resp.ok) throw new Error(data.detail || 'CSV validation failed.');
           statusEl.textContent = `Loaded: ${file.name} · ${intFormatter.format(data.dataset.row_count)} rows`;
           await applyAnalysisPayload(data);
@@ -1608,7 +1751,7 @@
 
       const initialParams = new URLSearchParams(window.location.search);
       if (initialParams.get('view') === 'workbench' || initialParams.get('flag')) {
-        loadSampleDataset(initialParams.get('preset') === 'extended' ? 'extended' : 'standard');
+        loadSampleDataset(initialParams.get('preset') === 'extended' ? 'extended' : 'standard', true);
       }
     })();
   </script>
