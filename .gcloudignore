@@ -10,3 +10,5 @@ node_modules/
 .git/
 .agents/
 tests/
+brag-output/
+docs/

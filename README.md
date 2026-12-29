@@ -4,7 +4,7 @@
 
 *Built for **Gemini 4 Sprints — Hyderabad Edition** (Finance Track)*
 
-- **Live Public App (Google Cloud Run · `asia-south1`):** https://caselens-431529065879.asia-south1.run.app
+- **Live Public App (Google Cloud Run · `asia-south1`):** https://caselens-472380322795.asia-south1.run.app
 - **Demo Video (3:55 Studio Walkthrough):** https://youtu.be/ALRK6b0Q6aA
 - **Public GitHub Repo (Apache 2.0):** https://github.com/HariHara011/caselens
 - **Design System (Google Stitch — Editorial Slate & Cobalt):** [DESIGN.md](./DESIGN.md)
